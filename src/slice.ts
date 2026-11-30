@@ -156,6 +156,19 @@ function clipGeometry(g: THREE.BufferGeometry, plane: THREE.Plane, segs: Segment
   }
   if (capB === 0) return [g, null];
   if (capA === 0) return [null, g];
+  // An edge lying in the plane between two one-sided triangles is reported by neither of them
+  // through the split path, so the one-sided triangles emit it here, snapped onto the plane as
+  // the split path does. Only for parts that are actually split, so a part merely resting on the
+  // plane adds no cap outline.
+  for (let t = 0; t < tri; t++) {
+    const on: number[] = [];
+    for (let e = 0; e < 3; e++) if (Math.abs(d[t * 3 + e]!) <= EPS) on.push(t * 3 + e);
+    if (on.length !== 2) continue;
+    for (const i of on) {
+      const f = d[i]! / plane.normal.lengthSq();
+      segs.push(posArr[i * 3]! - f * nx, posArr[i * 3 + 1]! - f * ny, posArr[i * 3 + 2]! - f * nz);
+    }
+  }
   const chans: Channel[] = [];
   for (const name of ATTRS) {
     const at = g.getAttribute(name) as THREE.BufferAttribute | undefined;
