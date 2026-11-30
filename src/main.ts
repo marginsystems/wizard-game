@@ -273,7 +273,7 @@ async function main(): Promise<void> {
       if (input.wasPressed('KeyV')) player.toggleView();
       if (input.wasPressed('KeyR')) { ground.reset(); props.resetAll(); chunks.rebuild(); }
       if (input.wasPressed('KeyM')) sfx.toggleMute();
-      if (input.wasPressed('KeyJ')) { tracker.swapHand(); showHand(); hud.banner(`${tracker.castingHand} hand`); }
+      if (input.wasPressed('KeyJ')) { tracker.swapHand(); pendingGestures.length = 0; showHand(); hud.banner(`${tracker.castingHand} hand`); }
       if (input.wasPressed('KeyH')) { showCam = !showCam; camWrap.classList.toggle('off', !showCam || !handMode); }
       const keyed: [string, SpellKind][] = [['Digit1', 'cleave'], ['Digit2', 'fireball'], ['Digit3', 'push'], ['Digit4', 'meteor'], ['KeyE', 'push'], ['KeyQ', 'meteor']];
       for (const [code, k] of keyed) if (input.wasPressed(code)) cast(k, { x: Math.random() < 0.5 ? 1 : -1, y: (Math.random() - 0.5) * 0.8 }, 0.5);
