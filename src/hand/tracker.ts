@@ -14,9 +14,8 @@ const CONTINUITY_DIST = 0.35;
 const DROPOUT_MS = 160;
 
 /**
- * One Euro filter over image landmarks (mirrored as it goes): strong
- * smoothing when the hand is still (no jitter), almost none when it moves
- * fast (no lag on a swipe).
+ * One Euro filter over 3D landmarks: strong smoothing when the hand is still
+ * (no jitter), almost none when it moves fast (no lag on a swipe).
  */
 class LandmarkFilter {
   private prev: Float64Array | null = null;
@@ -24,16 +23,20 @@ class LandmarkFilter {
   private prevRaw: Float64Array | null = null;
   private dprev: Float64Array | null = null;
   private t = 0;
-  constructor(private minCutoff = 1.2, private beta = 6, private dCutoff = 1) {}
+  constructor(private minCutoff = 1.4, private beta = 8, private dCutoff = 1.2, private mode: 'image' | 'world' = 'image') {}
   reset(): void { this.prev = null; this.prevRaw = null; this.dprev = null; }
-  apply(lm: NormalizedLandmark[], now: number): { x: number; y: number; z: number }[] {
+  apply(lm: { x: number; y: number; z: number }[], now: number): { x: number; y: number; z: number }[] {
     const raw = new Float64Array(lm.length * 3);
-    lm.forEach((p, i) => { raw[i * 3] = 1 - p.x; raw[i * 3 + 1] = p.y; raw[i * 3 + 2] = p.z; });
+    if (this.mode === 'image') {
+      lm.forEach((p, i) => { raw[i * 3] = 1 - p.x; raw[i * 3 + 1] = p.y; raw[i * 3 + 2] = p.z; });
+    } else {
+      lm.forEach((p, i) => { raw[i * 3] = -p.x; raw[i * 3 + 1] = p.y; raw[i * 3 + 2] = p.z; });
+    }
     const alpha = (cutoff: number, dt: number): number => { const r = 2 * Math.PI * cutoff * dt; return r / (r + 1); };
     if (!this.prev || !this.prevRaw || !this.dprev) {
       this.prev = raw.slice(); this.dprev = new Float64Array(raw.length); this.t = now;
     } else {
-      const dt = Math.max(1e-3, (now - this.t) / 1000);
+      const dt = Math.max(1e-3, Math.min(0.15, (now - this.t) / 1000));
       this.t = now;
       const ad = alpha(this.dCutoff, dt);
       for (let i = 0; i < raw.length; i++) {
@@ -84,8 +87,10 @@ export class HandTracker {
   /** The other (movement) hand, mirrored like `latest`; null when not seen. */
   other: HandFrame | null = null;
   private otherSeen = -1e9;
-  private filter = new LandmarkFilter();
-  private otherFilter = new LandmarkFilter();
+  private filter = new LandmarkFilter(1.4, 8, 1.2, 'image');
+  private worldFilter = new LandmarkFilter(1.8, 12, 1.2, 'world');
+  private otherFilter = new LandmarkFilter(1.4, 8, 1.2, 'image');
+  private otherWorldFilter = new LandmarkFilter(1.8, 12, 1.2, 'world');
 
   constructor() {
     this.video = document.createElement('video');
@@ -114,8 +119,11 @@ export class HandTracker {
     // Drop the recognizer's history so the jump between palms cannot read as a gesture.
     // Clearing `latest` also stops position continuity from re-picking the old hand.
     this.latest = null;
+    this.filter.reset();
+    this.worldFilter.reset();
     // The movement hand changes identity too: its filter must not blend from the old hand.
     this.otherFilter.reset();
+    this.otherWorldFilter.reset();
     // Drop the cached movement frame too, or poll() keeps it through the dropout window and steering reads it as fresh.
     this.other = null;
     this.otherSeen = -1e9;
@@ -205,8 +213,8 @@ export class HandTracker {
     const oImg = otherIdx >= 0 ? res.landmarks[otherIdx] as NormalizedLandmark[] | undefined : undefined;
     const oWld = otherIdx >= 0 ? res.worldLandmarks[otherIdx] as Landmark[] | undefined : undefined;
     if (oImg && oWld) {
-      if (!this.other || now - this.otherSeen > DROPOUT_MS) this.otherFilter.reset();
-      this.other = { t: now, image: this.otherFilter.apply(oImg, now), world: oWld.map((p) => ({ x: -p.x, y: p.y, z: p.z })) };
+      if (!this.other || now - this.otherSeen > DROPOUT_MS) { this.otherFilter.reset(); this.otherWorldFilter.reset(); }
+      this.other = { t: now, image: this.otherFilter.apply(oImg, now), world: this.otherWorldFilter.apply(oWld, now) };
       this.otherSeen = now;
     } else if (now - this.otherSeen > DROPOUT_MS) {
       this.other = null;
@@ -221,11 +229,11 @@ export class HandTracker {
       for (const l of this.listeners) l(null);
       return;
     }
-    if (!this.latest) this.filter.reset();
+    if (!this.latest) { this.filter.reset(); this.worldFilter.reset(); }
     const frame: HandFrame = {
       t: now,
       image: this.filter.apply(img, now),
-      world: wld.map((p) => ({ x: -p.x, y: p.y, z: p.z })),
+      world: this.worldFilter.apply(wld, now),
     };
     this.latest = frame;
     this.lastSeen = now;

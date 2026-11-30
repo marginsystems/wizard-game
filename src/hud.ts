@@ -6,14 +6,19 @@ const ICONS: Record<SpellKind, string> = {
   fireball: '<svg viewBox="0 0 32 32" fill="currentColor"><path d="M17 3c1 5 6 7 6 14a7 7 0 0 1-14 0c0-4 2-6 3-8 0 3 1 4 2 5 0-4 1-8 3-11z"/></svg>',
   push: '<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M8 9c3 4 3 10 0 14"/><path d="M14 6c4 6 4 14 0 20"/><path d="M20 3c5 8 5 18 0 26"/></svg>',
   meteor: '<svg viewBox="0 0 32 32" fill="currentColor"><circle cx="20" cy="20" r="6"/><path d="M4 4l11 11M9 3l8 8M3 9l8 8" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
+  zenith: '<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="16" cy="16" r="6.5" fill="currentColor"/><path d="M16 2.5v4M16 25.5v4M2.5 16h4M25.5 16h4M6.5 6.5l2.8 2.8M22.7 22.7l2.8 2.8M25.5 6.5l-2.8 2.8M9.3 22.7l-2.8 2.8"/></svg>',
 };
 
-const ORDER: SpellKind[] = ['cleave', 'fireball', 'push', 'meteor'];
+const ORDER: SpellKind[] = ['cleave', 'fireball', 'push', 'meteor', 'zenith'];
+const RING_CIRCUMFERENCE = 2 * Math.PI * 19;
 
 export class Hud {
   private slots = new Map<SpellKind, { el: HTMLElement; cool: HTMLElement; until: number; total: number }>();
   private castName = document.getElementById('cast-name')!;
   private crosshair = document.getElementById('crosshair')!;
+  private chargeRing = document.getElementById('charge-ring')!;
+  private chargeFill = this.chargeRing.querySelector<SVGCircleElement>('.fill')!;
+  private gestureCue = document.getElementById('gesture-cue')!;
   private nameTimer = 0;
   private cutSvg = document.getElementById('cut-draw')!;
   private cutPaths = [...this.cutSvg.querySelectorAll('path')];
@@ -23,14 +28,17 @@ export class Hud {
 
   constructor() {
     const bar = document.getElementById('spellbar')!;
+    bar.innerHTML = '';
     ORDER.forEach((k, i) => {
       const el = document.createElement('div');
       el.className = 'spell';
       el.style.color = SPELL_INFO[k].colour;
-      el.innerHTML = `<span class="key">${i + 1}</span>${ICONS[k]}<span class="name">${SPELL_INFO[k].name}</span><i class="cool"></i>`;
+      el.innerHTML = `<span class="ring"></span>${ICONS[k]}<span class="key">${i + 1}</span><span class="name">${SPELL_INFO[k].name}</span><i class="cool"></i>`;
       bar.appendChild(el);
       this.slots.set(k, { el, cool: el.querySelector('.cool')!, until: 0, total: 1 });
     });
+    this.chargeFill.style.strokeDasharray = `${RING_CIRCUMFERENCE}`;
+    this.chargeFill.style.strokeDashoffset = `${RING_CIRCUMFERENCE}`;
   }
 
   ready(k: SpellKind, now: number): boolean {
@@ -44,17 +52,38 @@ export class Hud {
     s.el.classList.remove('cast');
     void s.el.offsetWidth;
     s.el.classList.add('cast');
-    setTimeout(() => s.el.classList.remove('cast'), 240);
+    setTimeout(() => s.el.classList.remove('cast'), 280);
     this.castName.textContent = SPELL_INFO[k].name;
     this.castName.style.setProperty('--glow', SPELL_INFO[k].colour);
     this.castName.classList.add('show');
     clearTimeout(this.nameTimer);
-    this.nameTimer = window.setTimeout(() => this.castName.classList.remove('show'), 650);
+    this.nameTimer = window.setTimeout(() => this.castName.classList.remove('show'), 720);
     this.crosshair.classList.add('pulse');
-    setTimeout(() => this.crosshair.classList.remove('pulse'), 120);
+    setTimeout(() => this.crosshair.classList.remove('pulse'), 140);
   }
 
-  /** The cut being drawn with a pinch, in screen pixels (null hides it with a fade). */
+  /** Highlight whichever spell medallion the tracked hand pose is priming, plus charge ring around reticle. */
+  setPoseFeedback(readySpell: SpellKind | null, charge: number, cueText: string | null): void {
+    for (const [k, s] of this.slots) {
+      s.el.classList.toggle('primed', k === readySpell);
+    }
+    const showRing = charge > 0.02;
+    this.chargeRing.classList.toggle('on', showRing);
+    if (showRing) {
+      const col = readySpell ? SPELL_INFO[readySpell].colour : '#ffe066';
+      this.chargeRing.style.color = col;
+      this.chargeFill.style.strokeDashoffset = `${RING_CIRCUMFERENCE * (1 - Math.min(1, charge))}`;
+    }
+    if (cueText) {
+      if (this.gestureCue.textContent !== cueText) this.gestureCue.textContent = cueText;
+      this.gestureCue.style.color = readySpell ? SPELL_INFO[readySpell].colour : '#f4efff';
+      this.gestureCue.classList.add('on');
+    } else {
+      this.gestureCue.classList.remove('on');
+    }
+  }
+
+  /** The cut being drawn with a pinch or mouse drag, in screen pixels (null hides it with a fade). */
   drawCut(a: { x: number; y: number } | null, b?: { x: number; y: number }): void {
     if (!a || !b) { this.cutSvg.classList.remove('on'); return; }
     const d = `M${a.x.toFixed(1)} ${a.y.toFixed(1)} L${b.x.toFixed(1)} ${b.y.toFixed(1)}`;

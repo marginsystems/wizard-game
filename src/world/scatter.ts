@@ -89,8 +89,8 @@ export function scatterNature(kit: NatureKit, terrain: Terrain, physics: Physics
 
   // Hero trees: big round broadleaves that frame the view from the spawn rise.
   const HERO: [number, number, number][] = [
-    [-19, 27, 2.5], [18, 10, 2.2], [-29, -12, 2.1], [4, -30, 2.4], [-36, 8, 2.3], [32, -10, 2.2],
-    [26, 42, 2.3], [-38, 42, 2.5], [-8, -38, 2.1], [16, -42, 2.2], [-52, -14, 2.3], [44, 14, 2.1],
+    [-19, 27, 2.5], [16, 13, 2.2], [-29, -14, 2.1], [1, -33, 2.4], [-39, 10, 2.3], [39, -6, 2.2],
+    [26, 42, 2.3], [-38, 42, 2.5], [-8, -38, 2.1], [19, -42, 2.2], [-52, -14, 2.3], [44, 14, 2.1],
   ];
   HERO.forEach(([x, z, s], i) => tree(BROADLEAF[i % BROADLEAF.length]!, x, z, s, true));
 

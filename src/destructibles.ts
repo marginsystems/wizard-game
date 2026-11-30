@@ -30,6 +30,8 @@ export interface Prop {
   object: THREE.Group;
   body: Body | null;
   alive: boolean;
+  /** True while untouched since spawn: uses a fixed Rapier body so slopes never tip or creep it. */
+  resting: boolean;
   respawnAt: number;
   lastHit: number;
   pop: Spring;
@@ -114,10 +116,21 @@ export class Destructibles {
     const src = piece(this.kit, name).clone();
     object.add(src);
     src.traverse((o) => { if (o instanceof THREE.Mesh) { o.castShadow = true; o.receiveShadow = true; } });
-    const home = new THREE.Vector3(x, y ?? heightAt(x, z) - template.box.min.y - 0.02, z);
-    const prop: Prop = { template, home, homeRot: rotY, object, body: null, alive: true, respawnAt: 0, lastHit: -1e9, pop: new Spring(1, 210, 14), slot: -1, batched: false };
+    // Seat on the lowest terrain corner under the footprint so nothing floats on a slope.
+    let groundY = heightAt(x, z);
+    if (y === undefined) {
+      const rx = template.size.x * 0.35, rz = template.size.z * 0.35;
+      const c = Math.cos(rotY), s = Math.sin(rotY);
+      for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+        const wx = x + sx * rx * c - sz * rz * s;
+        const wz = z + sx * rx * s + sz * rz * c;
+        groundY = Math.min(groundY, heightAt(wx, wz));
+      }
+    }
+    const home = new THREE.Vector3(x, y ?? groundY - template.box.min.y - 0.01, z);
+    const prop: Prop = { template, home, homeRot: rotY, object, body: null, alive: true, resting: true, respawnAt: 0, lastHit: -1e9, pop: new Spring(1, 210, 14), slot: -1, batched: false };
     this.group.add(object);
-    this.spawnBody(prop);
+    this.spawnBody(prop, true);
     this.props.push(prop);
     return prop;
   }
@@ -137,18 +150,55 @@ export class Destructibles {
     }
   }
 
-  private spawnBody(p: Prop): void {
+  private spawnBody(p: Prop, resting = true): void {
     const t = p.template;
     const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), p.homeRot);
-    const desc = RAPIER.RigidBodyDesc.dynamic().setTranslation(p.home.x, p.home.y, p.home.z).setRotation(q).setCanSleep(true).setAngularDamping(0.4).setLinearDamping(0.05);
+    const pos = resting ? p.home : p.object.position;
+    const rot = resting ? q : p.object.quaternion;
+    const desc = resting
+      ? RAPIER.RigidBodyDesc.fixed().setTranslation(pos.x, pos.y, pos.z).setRotation(rot)
+      : RAPIER.RigidBodyDesc.dynamic().setTranslation(pos.x, pos.y, pos.z).setRotation(rot).setCanSleep(true).setAngularDamping(0.42).setLinearDamping(0.06);
     const rb = this.physics.world.createRigidBody(desc);
     const hx = Math.max(0.05, t.size.x / 2), hy = Math.max(0.05, t.size.y / 2), hz = Math.max(0.05, t.size.z / 2);
-    const col = RAPIER.ColliderDesc.cuboid(hx * 0.96, hy, hz * 0.96).setTranslation(t.centre.x, t.centre.y, t.centre.z).setDensity(DENSITY[t.material]).setFriction(0.75).setRestitution(0.1);
+    const col = RAPIER.ColliderDesc.cuboid(hx * 0.94, hy * 0.98, hz * 0.94).setTranslation(t.centre.x, t.centre.y, t.centre.z).setDensity(DENSITY[t.material]).setFriction(0.8).setRestitution(0.08);
     this.physics.world.createCollider(col, rb);
-    rb.sleep();
+    p.resting = resting;
     p.body = this.physics.register({ body: rb, object: p.object, kind: 'prop', ref: p });
-    p.object.position.copy(p.home);
-    p.object.quaternion.copy(q);
+    p.object.position.copy(pos);
+    p.object.quaternion.copy(rot);
+    p.object.userData['synced'] = resting;
+  }
+
+  /** Promote a resting (fixed) prop to a live dynamic body IN-PLACE, waking stacked neighbours too. */
+  wake(p: Prop, cascade = true): void {
+    if (!p.alive || !p.resting || !p.body) return;
+    this.unbatch(p);
+    p.resting = false;
+    const rb = p.body.body;
+    rb.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
+    rb.setLinearDamping(0.06);
+    rb.setAngularDamping(0.42);
+    rb.recomputeMassPropertiesFromColliders();
+    rb.wakeUp();
+    p.object.userData['synced'] = false;
+    p.lastHit = this.time;
+    if (cascade) this.wakeNear(p.object.position, 2.8);
+  }
+
+  /** True while this physics body is still registered in the Rapier world. */
+  isLive(b: Body): boolean {
+    return this.physics.bodies.has(b);
+  }
+
+  /** Wake any resting props stacked on or directly touching a disturbed spot. */
+  wakeNear(centre: THREE.Vector3, radius: number): void {
+    const r2 = radius * radius;
+    for (const other of this.props) {
+      if (!other.alive || !other.resting) continue;
+      if (other.object.position.distanceToSquared(centre) <= r2) {
+        this.wake(other, false);
+      }
+    }
   }
 
   private removeBody(p: Prop): void {
@@ -170,31 +220,41 @@ export class Destructibles {
 
   /** World-space centre of a body's mass (for directions). */
   centreOf(b: Body, out = new THREE.Vector3()): THREE.Vector3 {
+    if (!this.physics.bodies.has(b)) return out.copy(b.object.position);
     const c = b.body.worldCom();
     return out.set(c.x, c.y, c.z);
   }
 
   /** Change a body's velocity by dv (mass independent), with some spin. */
   push(b: Body, dv: THREE.Vector3, spin = 1): void {
+    if (b.kind === 'prop') {
+      const p = b.ref as Prop;
+      if (p.resting) this.wake(p, true);
+      if (!p.body) return;
+      b = p.body;
+      p.lastHit = this.time;
+    }
     const m = b.body.mass();
+    if (m <= 0) return;
     b.body.wakeUp();
     b.body.applyImpulse({ x: dv.x * m, y: dv.y * m, z: dv.z * m }, true);
     const s = spin * Math.min(6, dv.length() * 0.4);
     b.body.setAngvel({ x: b.body.angvel().x + (Math.random() - 0.5) * s, y: b.body.angvel().y + (Math.random() - 0.5) * s, z: b.body.angvel().z + (Math.random() - 0.5) * s }, true);
-    if (b.kind === 'prop') (b.ref as Prop).lastHit = this.time;
   }
 
   /** Break a prop into shards that fly with dv plus an outward burst. */
   shatter(p: Prop, dv: THREE.Vector3, burst: number, count = 7): void {
     if (!p.alive || !p.body) return;
-    const lin = p.body.body.linvel();
+    const lin = p.resting ? { x: 0, y: 0, z: 0 } : p.body.body.linvel();
     const base = new THREE.Vector3(lin.x, lin.y, lin.z).add(dv);
     p.object.updateMatrixWorld(true);
     const matrix = p.object.matrixWorld.clone();
     const rot = p.object.quaternion.clone();
     const pieces = shatterParts(p.template.parts, count, undefined, freshCutMaterial());
     const centre = p.template.centre;
+    const wakePos = p.object.position.clone();
     this.retire(p);
+    this.wakeNear(wakePos, 2.8);
     for (const parts of pieces) this.spawnShard(p.template, parts, matrix, rot, centre, base, burst);
     this.impactFx(p, Math.min(1, dv.length() / 18));
     this.sfx.breakBuilding(p.template.material, Math.min(1, dv.length() / 18), p.object.position);
@@ -209,10 +269,12 @@ export class Destructibles {
     const local = plane.clone().applyMatrix4(inv);
     const [a, b] = splitParts(p.template.parts, local, freshCutMaterial(new THREE.Color(0.55, 0.85, 1.6)));
     if (a.length === 0 || b.length === 0) { this.shatter(p, dv, apart, 4); return; }
-    const lin = p.body.body.linvel();
+    const lin = p.resting ? { x: 0, y: 0, z: 0 } : p.body.body.linvel();
     const base = new THREE.Vector3(lin.x, lin.y, lin.z).add(dv);
     const rot = p.object.quaternion.clone();
+    const wakePos = p.object.position.clone();
     this.retire(p);
+    this.wakeNear(wakePos, 2.8);
     const n = plane.normal;
     this.spawnShard(p.template, a, matrix, rot, null, base.clone().addScaledVector(n, apart), 0.4, 8);
     this.spawnShard(p.template, b, matrix, rot, null, base.clone().addScaledVector(n, -apart), 0.4, 8);
@@ -291,7 +353,7 @@ export class Destructibles {
   private syncBatches(): void {
     if (this.batchedProps !== this.props.length) this.buildBatches();
     for (const p of this.props) {
-      const rest = p.alive && !!p.body && p.body.body.isSleeping() && p.pop.value === 1 && p.pop.velocity === 0;
+      const rest = p.alive && !!p.body && (p.resting || p.body.body.isSleeping()) && p.pop.value === 1 && p.pop.velocity === 0;
       if (rest && !p.batched) this.batch(p);
       else if (!rest && p.batched) this.unbatch(p);
     }
@@ -323,6 +385,7 @@ export class Destructibles {
   /** Put everything back where it started. */
   resetAll(): void {
     for (const p of this.props) {
+      if (p.alive && p.resting) continue;
       if (p.alive && p.body && p.body.body.isSleeping() && p.body.object.position.distanceToSquared(p.home) < 0.01) continue;
       p.respawnAt = this.time + Math.random() * 0.4;
       if (p.alive) { this.removeBody(p); p.alive = false; this.unbatch(p); p.object.visible = false; }

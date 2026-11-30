@@ -12,10 +12,11 @@ const BONES: [number, number][] = [
 ];
 
 const POSE_RGB: Record<Pose, THREE.Color> = {
-  open: new THREE.Color(0.55, 1.6, 3.2),
+  open: new THREE.Color(1.9, 0.95, 3.4),
   fist: new THREE.Color(3.2, 1.5, 0.4),
   point: new THREE.Color(3.4, 0.9, 0.35),
-  pinch: new THREE.Color(1.9, 0.9, 3.4),
+  pinch: new THREE.Color(0.55, 1.8, 3.6),
+  peace: new THREE.Color(3.8, 2.8, 0.45),
   other: new THREE.Color(1.6, 1.9, 2.8),
 };
 

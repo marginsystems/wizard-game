@@ -43,52 +43,146 @@ html, body {
 
 #spellbar {
   position: absolute;
-  top: 18px;
+  top: 16px;
   left: 18px;
   display: flex;
-  gap: 8px;
+  gap: 10px;
 }
 
 .spell {
   position: relative;
-  width: 64px;
-  height: 64px;
-  border-radius: 10px;
-  background: var(--glass);
+  width: 62px;
+  height: 62px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 28%, rgba(44, 34, 76, 0.72), rgba(14, 10, 28, 0.78));
+  border: 2px solid rgba(255, 232, 184, 0.32);
+  box-shadow: 0 4px 16px rgba(6, 4, 16, 0.45), inset 0 0 12px rgba(255, 255, 255, 0.06);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
   display: grid;
   place-items: center;
-  overflow: hidden;
-  transition: transform var(--spring-dur) var(--spring), background var(--spring-dur) var(--spring-soft), box-shadow var(--spring-dur) var(--spring-soft);
+  overflow: visible;
+  transition: transform var(--spring-dur) var(--spring), border-color 260ms ease, box-shadow 260ms ease;
 }
 
-.spell svg { width: 34px; height: 34px; filter: drop-shadow(0 0 6px currentColor); transition: transform var(--spring-dur) var(--spring); }
-.spell .key { position: absolute; left: 6px; top: 4px; font-size: 10px; color: var(--ink-dim); font-weight: 600; }
-.spell .name { position: absolute; bottom: 4px; width: 100%; text-align: center; font-size: 9px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-dim); }
+.spell .ring {
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  opacity: 0;
+  transform: scale(0.92);
+  transition: opacity 220ms ease, transform var(--spring-dur) var(--spring);
+  pointer-events: none;
+}
+
+.spell.primed {
+  transform: translateY(-2px) scale(1.09);
+  border-color: currentColor;
+  box-shadow: 0 0 22px -2px currentColor, 0 6px 18px rgba(6, 4, 16, 0.5);
+}
+.spell.primed .ring {
+  opacity: 0.85;
+  transform: scale(1.04);
+}
+
+.spell svg { width: 29px; height: 29px; filter: drop-shadow(0 0 8px currentColor); transition: transform var(--spring-dur) var(--spring); }
+.spell .key {
+  position: absolute;
+  left: -2px;
+  top: -2px;
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 10px;
+  font-weight: 700;
+  color: #fff;
+  background: rgba(16, 12, 32, 0.88);
+  border: 1px solid rgba(255, 232, 184, 0.35);
+}
+.spell .name {
+  position: absolute;
+  bottom: -18px;
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: rgba(255, 252, 245, 0.88);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.75);
+}
 .spell .cool {
   position: absolute;
   inset: 0;
-  background: rgba(8, 6, 16, 0.55);
+  border-radius: 50%;
+  background: rgba(8, 6, 16, 0.62);
   transform-origin: bottom;
   transform: scaleY(0);
+  pointer-events: none;
 }
-.spell.cast { transform: scale(1.14); background: var(--glass-strong); box-shadow: 0 0 26px -4px currentColor; }
-.spell.cast svg { transform: scale(1.18) rotate(-6deg); }
+.spell.cast { transform: scale(1.18); border-color: #fff; box-shadow: 0 0 32px 0 currentColor; }
+.spell.cast svg { transform: scale(1.22) rotate(-8deg); }
 
-#crosshair {
+#reticle {
   position: absolute;
   left: 50%;
   top: 50%;
+  width: 48px;
+  height: 48px;
+  margin: -24px 0 0 -24px;
+  display: grid;
+  place-items: center;
+}
+
+#charge-ring {
+  position: absolute;
+  inset: 0;
+  width: 48px;
+  height: 48px;
+  transform: rotate(-90deg) scale(0.8);
+  opacity: 0;
+  transition: opacity 220ms ease, transform var(--spring-dur) var(--spring);
+  filter: drop-shadow(0 0 6px currentColor);
+}
+#charge-ring.on { opacity: 1; transform: rotate(-90deg) scale(1); }
+#charge-ring circle { fill: none; stroke-width: 3; }
+#charge-ring .track { stroke: rgba(255, 255, 255, 0.16); }
+#charge-ring .fill { stroke: currentColor; stroke-linecap: round; }
+
+#crosshair {
   width: 6px;
   height: 6px;
-  margin: -3px 0 0 -3px;
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.85);
-  box-shadow: 0 0 8px rgba(160, 220, 255, 0.9);
+  background: rgba(255, 255, 255, 0.9);
+  box-shadow: 0 0 8px rgba(160, 220, 255, 0.95);
   transition: transform var(--spring-dur) var(--spring), opacity var(--spring-dur) var(--spring-soft);
 }
-#crosshair.pulse { transform: scale(2.2); opacity: 0.5; }
+#crosshair.pulse { transform: scale(2.3); opacity: 0.45; }
+
+#gesture-cue {
+  position: absolute;
+  left: 50%;
+  top: calc(50% + 36px);
+  transform: translateX(-50%) translateY(4px);
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: rgba(14, 10, 28, 0.62);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  opacity: 0;
+  transition: opacity 220ms ease, transform var(--spring-dur) var(--spring);
+  white-space: nowrap;
+}
+#gesture-cue.on { opacity: 1; transform: translateX(-50%) translateY(0); }
 
 #cast-name {
   position: absolute;
@@ -147,9 +241,9 @@ html, body {
 }
 #cut-draw.on { opacity: 1; }
 #cut-draw path { fill: none; stroke-linecap: round; }
-#cut-draw .glow { stroke: rgba(255, 214, 140, 0.75); stroke-width: 16; filter: blur(6px); }
-#cut-draw .core { stroke: #fff6e0; stroke-width: 4; }
-#cut-draw circle { fill: #fff4d6; }
+#cut-draw .glow { stroke: rgba(125, 222, 255, 0.85); stroke-width: 18; filter: blur(6px); }
+#cut-draw .core { stroke: #ffffff; stroke-width: 4; }
+#cut-draw circle { fill: #d8f6ff; }
 #stick {
   position: absolute;
   right: 28px;

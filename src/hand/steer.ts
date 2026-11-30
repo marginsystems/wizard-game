@@ -15,10 +15,10 @@ import type { HandFrame } from './tracker.ts';
 
 export type SteerMode = 'idle' | 'grab';
 
-const DEAD = 0.025;       // image heights the pinch can drift before anything moves
-const SPAN = 0.12;        // drag for full speed
-const MAX_TURN = 2.2;     // rad/s
-const SMOOTH = 9;         // 1/s, how fast outputs follow the hand
+const DEAD = 0.022;       // image heights the pinch can drift before anything moves
+const SPAN = 0.13;        // drag for full speed
+const MAX_TURN = 2.4;     // rad/s
+const SMOOTH = 11;        // 1/s, how fast outputs follow the hand
 const STALE_MS = 260;     // treat the hand as gone after this long unseen
 
 export class HandSteer {
@@ -53,7 +53,11 @@ export class HandSteer {
         const p = pinchPoint(frame.image);
         if (!this.anchor) this.anchor = p;
         this.knob = p;
-        const k = (o: number): number => Math.sign(o) * Math.min(1, Math.max(0, Math.abs(o) - DEAD) / SPAN);
+        const k = (o: number): number => {
+          const lin = Math.min(1, Math.max(0, Math.abs(o) - DEAD) / SPAN);
+          // Smooth quadratic curve gives fine control near center and snappy full speed at the rim.
+          return Math.sign(o) * (lin * 0.45 + lin * lin * 0.55);
+        };
         const sx = k((p.x - this.anchor.x) * this.aspect), sy = k(p.y - this.anchor.y);
         this.stick = { x: sx, y: sy };
         forward = -sy;

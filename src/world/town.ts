@@ -40,6 +40,8 @@ interface House {
 const HOUSES: House[] = [
   // The cottage the spawn path leads to, like the reference's half-timbered house.
   { cx: -9, cz: -13, w: 8, d: 6, storeys: 1, roof: 'gable', door: 's', timber: 'studs', roofColour: 0xb23a26, porch: true },
+  // A second cozy half-timbered barn/inn across the village square near the stream.
+  { cx: 11, cz: -27, w: 8, d: 6, storeys: 1, roof: 'gable', door: 's', timber: 'brace', roofColour: 0xc2552d, porch: true },
   // A stone house half hidden in the trees on the left.
   { cx: -46, cz: -30, w: 6, d: 6, storeys: 2, roof: 'gable', door: 's', stone: true, roofColour: 0x5a6a8a },
 ];
@@ -53,6 +55,11 @@ export interface Town {
   blocked(x: number, z: number, margin: number): boolean;
   /** Buildings that can be cut and broken (they are not part of `group`). */
   buildings: Blueprint[];
+  /** Chimney tops for gentle rising smoke wisps. */
+  chimneys: THREE.Vector3[];
+  /** Spinning windmill rotor (hidden if its tower is destroyed, restored on rebuild). */
+  windmillRotor: THREE.Group | null;
+  windmillTowerName: string;
 }
 
 interface WallSet { plain: string; alt?: string; window?: string; lit?: string; door?: string; fill: string }
@@ -209,7 +216,327 @@ function gableRoof(kit: Kit, h: House, wallTopY: number, extras: THREE.Group): n
     }
     extras.add(m);
   }
+  // Timber ridge beam and gable bargeboards for crisp storybook silhouette.
+  const timberCol = new THREE.Color().setRGB(0.28, 0.19, 0.13, THREE.SRGBColorSpace);
+  const ridgeGeo = cellGeometry(new THREE.BoxGeometry(long + over * 2 + 0.25, 0.28, 0.28), plaster.uv, timberCol);
+  const ridge = new THREE.Mesh(ridgeGeo, plaster.material);
+  ridge.castShadow = ridge.receiveShadow = true;
+  if (alongX) {
+    ridge.position.set(h.cx, wallTopY + rise + baseLift - over * Math.tan(pitch) + 0.04, h.cz);
+  } else {
+    ridge.rotation.y = Math.PI / 2;
+    ridge.position.set(h.cx, wallTopY + rise + baseLift - over * Math.tan(pitch) + 0.04, h.cz);
+  }
+  extras.add(ridge);
+  for (const end of [-1, 1]) {
+    for (const side of [-1, 1]) {
+      const bargeGeo = cellGeometry(new THREE.BoxGeometry(0.18, 0.24, slabW + 0.06), plaster.uv, timberCol);
+      const b = new THREE.Mesh(bargeGeo, plaster.material);
+      b.castShadow = b.receiveShadow = true;
+      b.position.set(h.cx, wallTopY + rise / 2 + baseLift - over * Math.tan(pitch) - 0.02, h.cz);
+      if (alongX) {
+        b.position.x += end * (long / 2 + over - 0.04);
+        b.position.z += side * halfSpan / 2;
+        b.rotation.x = side * pitch;
+      } else {
+        b.rotation.y = Math.PI / 2;
+        b.position.z += end * (long / 2 + over - 0.04);
+        b.position.x += side * halfSpan / 2;
+        b.rotation.x = side * pitch;
+        b.rotation.order = 'YXZ';
+      }
+      extras.add(b);
+    }
+  }
   return gRise + 0.3;
+}
+
+/**
+ * Ancient stone ruin colonnade (Small Magic inspired!): stepped dais + two rows
+ * of tall cuttable stone columns + carved architrave lintels spanning their tops.
+ * Every column and lintel is its own breakable Blueprint so one Cleave slices a row!
+ */
+function buildAncientRuins(
+  kit: Kit,
+  cx: number,
+  cz: number,
+  rotY: number,
+  buildings: Blueprint[],
+  footprints: Footprint[],
+  terrain: Terrain,
+): void {
+  const stone = paintedCell(kit, 'Wall_2m_Stone') ?? paintedCell(kit, 'Wall_2m');
+  if (!stone) return;
+  const sandstone = new THREE.Color().setRGB(0.76, 0.71, 0.61, THREE.SRGBColorSpace);
+  const warmTrim = new THREE.Color().setRGB(0.68, 0.63, 0.54, THREE.SRGBColorSpace);
+
+  const cos = Math.cos(rotY), sin = Math.sin(rotY);
+  // Matches Three.js Object3D.rotation.y: x' = x*cos + z*sin, z' = -x*sin + z*cos
+  const toWorld = (lx: number, lz: number): [number, number] => [cx + lx * cos + lz * sin, cz - lx * sin + lz * cos];
+
+  // Find lowest terrain under the dais so the foundation never floats.
+  let baseY = Infinity;
+  for (const lx of [-8.5, 0, 8.5]) for (const lz of [-4.5, 0, 4.5]) {
+    const [wx, wz] = toWorld(lx, lz);
+    baseY = Math.min(baseY, heightAt(wx, wz));
+  }
+  baseY -= 0.35;
+
+  const makeBox = (w: number, h: number, d: number, col = sandstone): THREE.Mesh => {
+    const m = new THREE.Mesh(cellGeometry(new THREE.BoxGeometry(w, h, d), stone.uv, col), stone.material);
+    m.castShadow = m.receiveShadow = true;
+    return m;
+  };
+  const makeCyl = (rt: number, rb: number, h: number, seg: number, col = sandstone): THREE.Mesh => {
+    const m = new THREE.Mesh(cellGeometry(new THREE.CylinderGeometry(rt, rb, h, seg), stone.uv, col), stone.material);
+    m.castShadow = m.receiveShadow = true;
+    return m;
+  };
+
+  // Stepped dais (fixed breakable stone platform).
+  const dais = new THREE.Group();
+  dais.position.set(cx, baseY, cz);
+  dais.rotation.y = rotY;
+  const step1 = makeBox(17.2, 0.9, 9.2, warmTrim);
+  step1.position.y = 0.45;
+  const step2 = makeBox(15.8, 0.55, 7.8, sandstone);
+  step2.position.y = 1.15;
+  dais.add(step1, step2);
+  dais.updateMatrixWorld(true);
+  buildings.push({ name: 'ruins_dais', parts: mergeByMaterial(partsOf(dais, new THREE.Matrix4())), stuff: 'stone', colour: sandstone.clone() });
+
+  const floorY = baseY + 1.42;
+  const colXs = [-6.4, -3.2, 0, 3.2, 6.4];
+  const colZs = [-2.7, 2.7];
+  const colH = 6.2;
+
+  // Individual tall columns (one back column broken half-way for picturesque ruins!).
+  for (let zi = 0; zi < colZs.length; zi++) {
+    const lz = colZs[zi]!;
+    for (let xi = 0; xi < colXs.length; xi++) {
+      const lx = colXs[xi]!;
+      const broken = zi === 1 && xi === 4;
+      const h = broken ? 2.9 : colH;
+      const g = new THREE.Group();
+      const [wx, wz] = toWorld(lx, lz);
+      g.position.set(wx, floorY, wz);
+      g.rotation.y = rotY;
+
+      const plinth = makeBox(1.18, 0.48, 1.18, warmTrim);
+      plinth.position.y = 0.24;
+      const shaft = makeCyl(0.41, 0.48, h - 0.85, 12, sandstone);
+      shaft.position.y = 0.48 + (h - 0.85) / 2;
+      g.add(plinth, shaft);
+      if (!broken) {
+        const neck = makeCyl(0.54, 0.43, 0.26, 12, warmTrim);
+        neck.position.y = h - 0.35;
+        const cap = makeBox(1.24, 0.32, 1.24, warmTrim);
+        cap.position.y = h - 0.14;
+        g.add(neck, cap);
+      }
+      g.updateMatrixWorld(true);
+      buildings.push({ name: `ruins_col_${zi}_${xi}`, parts: mergeByMaterial(partsOf(g, new THREE.Matrix4())), stuff: 'stone', colour: sandstone.clone() });
+    }
+  }
+
+  // Heavy carved architrave lintel beams spanning between intact columns.
+  for (let zi = 0; zi < colZs.length; zi++) {
+    const lz = colZs[zi]!;
+    const spans = zi === 0 ? [0, 1, 2, 3] : [0, 1, 2];
+    for (const si of spans) {
+      const midX = (colXs[si]! + colXs[si + 1]!) / 2;
+      const [wx, wz] = toWorld(midX, lz);
+      const g = new THREE.Group();
+      g.position.set(wx, floorY + colH + 0.44, wz);
+      g.rotation.y = rotY;
+      const beam = makeBox(3.55, 0.84, 1.16, sandstone);
+      const cornice = makeBox(3.65, 0.26, 1.38, warmTrim);
+      cornice.position.y = 0.54;
+      g.add(beam, cornice);
+      g.updateMatrixWorld(true);
+      buildings.push({ name: `ruins_lintel_${zi}_${si}`, parts: mergeByMaterial(partsOf(g, new THREE.Matrix4())), stuff: 'stone', colour: sandstone.clone() });
+    }
+  }
+
+  // Two transverse architrave tie beams connecting front & back rows for grand temple depth.
+  for (const xi of [0, 2]) {
+    const lx = colXs[xi]!;
+    const [wx, wz] = toWorld(lx, 0);
+    const g = new THREE.Group();
+    g.position.set(wx, floorY + colH + 0.44, wz);
+    g.rotation.y = rotY;
+    const cross = makeBox(1.06, 0.78, 5.4, warmTrim);
+    g.add(cross);
+    g.updateMatrixWorld(true);
+    buildings.push({ name: `ruins_tie_${xi}`, parts: mergeByMaterial(partsOf(g, new THREE.Matrix4())), stuff: 'stone', colour: sandstone.clone() });
+  }
+
+  footprints.push({ cx, cz, hw: 10, hd: 7 });
+  clearGrass(terrain, cx, cz, 8.6, 4.6, rotY);
+}
+
+/**
+ * Stylized rustic windmill with tapered stone/plaster tower, conical roof,
+ * and an animated 4-sail wooden rotor (Small Magic inspired!).
+ */
+function buildWindmill(
+  kit: Kit,
+  cx: number,
+  cz: number,
+  facingYaw: number,
+  buildings: Blueprint[],
+  footprints: Footprint[],
+  terrain: Terrain,
+  extras: THREE.Group,
+): THREE.Group | null {
+  const stone = paintedCell(kit, 'Wall_2m_Stone') ?? paintedCell(kit, 'Wall_2m');
+  const plaster = paintedCell(kit, 'Wall_2m');
+  const roofTile = paintedCell(kit, 'Roof_Slope_2m') ?? paintedCell(kit, 'Roof_Slab_Tile');
+  if (!stone || !plaster || !roofTile) return null;
+
+  let baseY = Infinity;
+  for (let a = 0; a < 8; a++) baseY = Math.min(baseY, heightAt(cx + Math.cos(a) * 3.8, cz + Math.sin(a) * 3.8));
+  baseY -= 0.3;
+
+  const tower = new THREE.Group();
+  tower.position.set(cx, baseY, cz);
+  tower.rotation.y = facingYaw;
+
+  const stoneCol = new THREE.Color().setRGB(0.62, 0.59, 0.54, THREE.SRGBColorSpace);
+  const creamCol = new THREE.Color().setRGB(0.88, 0.82, 0.71, THREE.SRGBColorSpace);
+  const woodCol = new THREE.Color().setRGB(0.35, 0.22, 0.13, THREE.SRGBColorSpace);
+  const roofCol = new THREE.Color().setHex(0xb23a26, THREE.SRGBColorSpace);
+
+  const addMesh = (geo: THREE.BufferGeometry, cell: { uv: THREE.Vector2; material: THREE.Material }, col: THREE.Color, x: number, y: number, z: number, rx = 0, ry = 0): void => {
+    const m = new THREE.Mesh(cellGeometry(geo, cell.uv, col), cell.material);
+    m.position.set(x, y, z);
+    m.rotation.set(rx, ry, 0);
+    m.castShadow = m.receiveShadow = true;
+    tower.add(m);
+  };
+
+  // Stone base + tapered plaster upper mill + timber framing bands & balcony eaves.
+  addMesh(new THREE.CylinderGeometry(3.2, 3.8, 4.4, 16), stone, stoneCol, 0, 2.2, 0);
+  addMesh(new THREE.CylinderGeometry(2.35, 3.18, 6.2, 16), plaster, creamCol, 0, 7.5, 0);
+  addMesh(new THREE.CylinderGeometry(3.48, 3.36, 0.38, 16), plaster, woodCol, 0, 4.45, 0);
+  addMesh(new THREE.CylinderGeometry(2.85, 2.95, 0.24, 16), plaster, woodCol, 0, 7.4, 0);
+  addMesh(new THREE.CylinderGeometry(2.62, 2.62, 0.34, 16), plaster, woodCol, 0, 10.5, 0);
+  // Vertical timber half-framing ribs around upper mill for storybook charm.
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2 + Math.PI / 8;
+    const rib = new THREE.Mesh(cellGeometry(new THREE.BoxGeometry(0.18, 6.0, 0.22), plaster.uv, woodCol), plaster.material);
+    rib.position.set(Math.sin(a) * 2.75, 7.5, Math.cos(a) * 2.75);
+    rib.rotation.y = a;
+    rib.rotation.x = -0.13;
+    rib.castShadow = true;
+    tower.add(rib);
+  }
+  // Conical terracotta roof + finial.
+  addMesh(new THREE.ConeGeometry(3.05, 3.7, 16), roofTile, roofCol, 0, 12.45, 0);
+  addMesh(new THREE.CylinderGeometry(0.16, 0.24, 0.85, 8), plaster, woodCol, 0, 14.35, 0);
+  // Wooden door + stone threshold + glowing amber window.
+  addMesh(new THREE.BoxGeometry(1.4, 2.4, 0.45), plaster, woodCol, 0, 1.35, 3.55);
+  const glowMat = new THREE.MeshStandardMaterial({ color: 0xffd27a, emissive: 0xffa83a, emissiveIntensity: 1.35, roughness: 0.4 });
+  const winFrame = new THREE.Mesh(cellGeometry(new THREE.BoxGeometry(1.16, 1.36, 0.28), plaster.uv, woodCol), plaster.material);
+  winFrame.position.set(0, 6.6, 2.90);
+  tower.add(winFrame);
+  const win = new THREE.Mesh(new THREE.BoxGeometry(0.92, 1.12, 0.34), glowMat);
+  win.position.set(0, 6.6, 2.94);
+  tower.add(win);
+  // Axle housing jutting forward.
+  addMesh(new THREE.CylinderGeometry(0.32, 0.38, 1.3, 10), plaster, woodCol, 0, 9.6, 2.72, Math.PI / 2);
+
+  tower.updateMatrixWorld(true);
+  buildings.push({ name: 'windmill', parts: mergeByMaterial(partsOf(tower, new THREE.Matrix4())), stuff: 'wood', colour: creamCol.clone() });
+  footprints.push({ cx, cz, hw: 4.8, hd: 4.8 });
+  clearGrass(terrain, cx, cz, 4.2, 4.2);
+
+  // Animated 4-sail rotor mounted flush at the axle tip.
+  const rotor = new THREE.Group();
+  const axleOff = new THREE.Vector3(0, 9.6, 3.28).applyAxisAngle(new THREE.Vector3(0, 1, 0), facingYaw);
+  rotor.position.set(cx + axleOff.x, baseY + axleOff.y, cz + axleOff.z);
+  rotor.rotation.y = facingYaw;
+
+  const woodMat = new THREE.MeshStandardMaterial({ color: woodCol, roughness: 0.88 });
+  const canvasMat = new THREE.MeshStandardMaterial({ color: new THREE.Color().setRGB(0.96, 0.91, 0.78, THREE.SRGBColorSpace), roughness: 0.85, side: THREE.DoubleSide });
+  const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.55, 12), woodMat);
+  hub.rotation.x = Math.PI / 2;
+  hub.castShadow = true;
+  rotor.add(hub);
+
+  for (let i = 0; i < 4; i++) {
+    const arm = new THREE.Group();
+    arm.rotation.z = (i * Math.PI) / 2 + 0.35;
+    const spar = new THREE.Mesh(new THREE.BoxGeometry(0.22, 6.6, 0.22), woodMat);
+    spar.position.y = 3.3;
+    spar.castShadow = true;
+    arm.add(spar);
+    const sail = new THREE.Mesh(new THREE.BoxGeometry(1.38, 5.1, 0.05), canvasMat);
+    sail.position.set(0.76, 3.9, 0.04);
+    sail.rotation.y = 0.14;
+    sail.castShadow = true;
+    sail.receiveShadow = true;
+    arm.add(sail);
+    for (let r = 0; r < 5; r++) {
+      const slat = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.11, 0.1), woodMat);
+      slat.position.set(0.76, 1.7 + r * 1.1, 0.02);
+      arm.add(slat);
+    }
+    rotor.add(arm);
+  }
+  extras.add(rotor);
+  return rotor;
+}
+
+/** Rustic stone arch bridge crossing the stream along the east trail. */
+function buildStoneBridge(
+  kit: Kit,
+  cx: number,
+  cz: number,
+  rotY: number,
+  buildings: Blueprint[],
+  footprints: Footprint[],
+  terrain: Terrain,
+): void {
+  const stone = paintedCell(kit, 'Wall_2m_Stone') ?? paintedCell(kit, 'Wall_2m');
+  if (!stone) return;
+  const col = new THREE.Color().setRGB(0.6, 0.57, 0.52, THREE.SRGBColorSpace);
+  const darkCol = new THREE.Color().setRGB(0.46, 0.44, 0.4, THREE.SRGBColorSpace);
+  const g = new THREE.Group();
+  const baseY = heightAt(cx, cz) + 0.85;
+  g.position.set(cx, baseY, cz);
+  g.rotation.y = rotY;
+  const segs = 7;
+  const span = 9.2;
+  const width = 3.4;
+  for (let i = 0; i < segs; i++) {
+    const t = (i + 0.5) / segs - 0.5;
+    const x = t * span;
+    const archY = (1 - 4 * t * t) * 1.05;
+    const slope = -8 * t * (1.05 / span);
+    const deck = new THREE.Mesh(cellGeometry(new THREE.BoxGeometry(span / segs + 0.18, 0.55, width), stone.uv, col), stone.material);
+    deck.position.set(x, archY, 0);
+    deck.rotation.z = Math.atan(slope);
+    deck.castShadow = deck.receiveShadow = true;
+    g.add(deck);
+    for (const sz of [-1, 1]) {
+      const wall = new THREE.Mesh(cellGeometry(new THREE.BoxGeometry(span / segs + 0.14, 0.95, 0.34), stone.uv, darkCol), stone.material);
+      wall.position.set(x, archY + 0.62, sz * (width / 2 - 0.17));
+      wall.rotation.z = Math.atan(slope);
+      wall.castShadow = wall.receiveShadow = true;
+      g.add(wall);
+    }
+  }
+  for (const sx of [-1, 1]) {
+    const pier = new THREE.Mesh(cellGeometry(new THREE.BoxGeometry(1.4, 2.8, width + 0.2), stone.uv, darkCol), stone.material);
+    pier.position.set(sx * (span / 2 - 0.4), -1.1, 0);
+    pier.castShadow = pier.receiveShadow = true;
+    g.add(pier);
+  }
+  g.updateMatrixWorld(true);
+  buildings.push({ name: 'stone_bridge', parts: mergeByMaterial(partsOf(g, new THREE.Matrix4())), stuff: 'stone', colour: col.clone() });
+  footprints.push({ cx, cz, hw: 5.5, hd: 3.5 });
+  clearGrass(terrain, cx, cz, 5.2, 2.2, rotY);
 }
 
 /** A round stone tower with a crenellated top and a pennant, textured with the kit's stone cell. */
@@ -263,6 +590,7 @@ export function buildTown(kit: Kit, terrain: Terrain, physics: Physics): Town {
   const rand = mulberry32(7);
   const footprints: Footprint[] = [];
   const buildings: Blueprint[] = [];
+  const chimneys: THREE.Vector3[] = [];
   const blueprint = (name: string, col: KitCollector, extra: THREE.Object3D | null, stone: boolean): void => {
     const parts = [...col.parts, ...(extra ? partsOf(extra, new THREE.Matrix4()) : [])];
     const colour = stone ? new THREE.Color(0.55, 0.52, 0.48) : new THREE.Color(0.7, 0.6, 0.48);
@@ -277,8 +605,11 @@ export function buildTown(kit: Kit, terrain: Terrain, physics: Physics): Town {
     // Each house is collected into its own breakable mesh (colliders come with it).
     const col = new KitCollector(kit);
     const own = new THREE.Group();
-    buildHouse(kit, col, h, base, rand, own);
+    const hTop = buildHouse(kit, col, h, base, rand, own);
     blueprint(`house ${h.cx},${h.cz}`, col, own, !!h.stone);
+    if (h.roof === 'gable') {
+      chimneys.push(new THREE.Vector3(h.cx + (h.w > h.d ? h.w * 0.28 : 0), base + hTop + 1.2, h.cz + (h.w > h.d ? 0 : h.d * 0.28)));
+    }
     const hw = h.w / 2, hd = h.d / 2;
     footprints.push({ cx: h.cx, cz: h.cz, hw: hw + (h.turret ? 2.4 : 0.6), hd: hd + (h.turret ? 2.4 : 0.6) });
     clearGrass(terrain, h.cx, h.cz, hw + 0.2, hd + 0.2);
@@ -310,6 +641,11 @@ export function buildTown(kit: Kit, terrain: Terrain, physics: Physics): Town {
   clearGrass(terrain, -20, -24, 3.2, 3.2);
   landmark('Well_Stone', 0, -12, 0, 1, 'breakable');
 
+  // Iconic Small Magic-inspired landmarks: Ancient Stone Ruins Colonnade, Windmill & Stone Bridge.
+  buildAncientRuins(kit, 25, -4, -0.42, buildings, footprints, terrain);
+  const windmillRotor = buildWindmill(kit, -29, 4, 0.55, buildings, footprints, terrain, extras);
+  buildStoneBridge(kit, 38, -23, 0.58, buildings, footprints, terrain);
+
   const blocked = (x: number, z: number, margin: number): boolean => {
     for (const f of footprints) if (Math.abs(x - f.cx) < f.hw + margin && Math.abs(z - f.cz) < f.hd + margin) return true;
     return false;
@@ -317,5 +653,5 @@ export function buildTown(kit: Kit, terrain: Terrain, physics: Physics): Town {
 
   group.add(inst.build());
   group.add(extras);
-  return { group, footprints, blocked, buildings };
+  return { group, footprints, blocked, buildings, chimneys, windmillRotor, windmillTowerName: 'windmill' };
 }

@@ -44,10 +44,94 @@ const tmp2 = new THREE.Vector3();
 
 export const SPELL_INFO: Record<SpellKind, { name: string; colour: string; cooldown: number }> = {
   cleave: { name: 'Cleave', colour: '#8fd8ff', cooldown: 0.28 },
-  fireball: { name: 'Fireball', colour: '#ff9b4d', cooldown: 0.35 },
-  push: { name: 'Force Push', colour: '#c9a2ff', cooldown: 0.6 },
-  meteor: { name: 'Meteor', colour: '#ffcf6a', cooldown: 1.1 },
+  fireball: { name: 'Fireball', colour: '#ff9b4d', cooldown: 0.32 },
+  push: { name: 'Force Push', colour: '#c9a2ff', cooldown: 0.55 },
+  meteor: { name: 'Meteor', colour: '#ffcf6a', cooldown: 1.05 },
+  zenith: { name: 'Zenith', colour: '#ffe066', cooldown: 2.4 },
 };
+
+const SOLAR_VERT = /* glsl */ `
+  uniform float uTime;
+  uniform float uDisplace;
+  varying vec3 vNormalW;
+  varying vec3 vPosL;
+  varying vec3 vViewDir;
+  float hash(vec3 p) {
+    p = fract(p * 0.3183099 + 0.1);
+    p *= 17.0;
+    return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+  }
+  float noise(vec3 x) {
+    vec3 i = floor(x), f = fract(x);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(
+      mix(mix(hash(i + vec3(0,0,0)), hash(i + vec3(1,0,0)), f.x),
+          mix(hash(i + vec3(0,1,0)), hash(i + vec3(1,1,0)), f.x), f.y),
+      mix(mix(hash(i + vec3(0,0,1)), hash(i + vec3(1,0,1)), f.x),
+          mix(hash(i + vec3(0,1,1)), hash(i + vec3(1,1,1)), f.x), f.y), f.z);
+  }
+  void main() {
+    float n = noise(position * 2.8 + vec3(uTime * 1.4, -uTime * 1.1, uTime * 0.9));
+    vec3 displaced = position + normal * (n - 0.5) * uDisplace;
+    vPosL = displaced;
+    vec4 wp = modelMatrix * vec4(displaced, 1.0);
+    vNormalW = normalize(mat3(modelMatrix) * normal);
+    vViewDir = normalize(cameraPosition - wp.xyz);
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }
+`;
+
+const SOLAR_FRAG = /* glsl */ `
+  uniform float uTime;
+  uniform float uIntensity;
+  varying vec3 vNormalW;
+  varying vec3 vPosL;
+  varying vec3 vViewDir;
+  float hash(vec3 p) {
+    p = fract(p * 0.3183099 + 0.1);
+    p *= 17.0;
+    return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+  }
+  float noise(vec3 x) {
+    vec3 i = floor(x), f = fract(x);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(
+      mix(mix(hash(i + vec3(0,0,0)), hash(i + vec3(1,0,0)), f.x),
+          mix(hash(i + vec3(0,1,0)), hash(i + vec3(1,1,0)), f.x), f.y),
+      mix(mix(hash(i + vec3(0,0,1)), hash(i + vec3(1,0,1)), f.x),
+          mix(hash(i + vec3(0,1,1)), hash(i + vec3(1,1,1)), f.x), f.y), f.z);
+  }
+  float fbm(vec3 p) {
+    float v = 0.0, a = 0.5;
+    for (int i = 0; i < 4; i++) { v += a * noise(p); p = p * 2.05 + vec3(1.7, -2.3, 1.1); a *= 0.5; }
+    return v;
+  }
+  void main() {
+    vec3 q = normalize(vPosL) * 3.8;
+    float f = fbm(q + vec3(uTime * 0.9, -uTime * 1.2, uTime * 0.7));
+    float f2 = fbm(q * 2.4 - vec3(uTime * 1.6, uTime * 0.9, -uTime * 1.2) + f * 2.1);
+    float heat = clamp(f * 0.45 + f2 * 0.75, 0.0, 1.0);
+    float fres = pow(1.0 - max(dot(normalize(vNormalW), normalize(vViewDir)), 0.0), 2.5);
+    vec3 darkMagma = vec3(0.85, 0.06, 0.01);
+    vec3 deepOrange = vec3(2.4, 0.48, 0.02);
+    vec3 blazingGold = vec3(4.2, 2.25, 0.28);
+    vec3 col = mix(darkMagma, deepOrange, smoothstep(0.24, 0.56, heat));
+    col = mix(col, blazingGold, smoothstep(0.56, 0.86, heat) + fres * 0.48);
+    gl_FragColor = vec4(col * uIntensity, 1.0);
+  }
+`;
+
+function createSolarMaterial(displace = 0.09, intensity = 1.0): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    vertexShader: SOLAR_VERT,
+    fragmentShader: SOLAR_FRAG,
+    uniforms: {
+      uTime: { value: 0 },
+      uDisplace: { value: displace },
+      uIntensity: { value: intensity },
+    },
+  });
+}
 
 const SLASH_FRAG = /* glsl */ `
   uniform vec3 uColour;
@@ -92,15 +176,116 @@ export class Spells {
   private arc = arcGeometry(2.1, 3.3, Math.PI * 0.95);
   private meteorRock: THREE.Object3D;
 
+  // Live Zenith charge visuals (blazing sun overhead + rotating golden ground sigil).
+  private previewSun: THREE.Mesh;
+  private previewSunMat: THREE.ShaderMaterial;
+  private previewCorona: THREE.Mesh;
+  private previewCoronaMat: THREE.MeshBasicMaterial;
+  private previewSigil: THREE.Mesh;
+  private previewSigilMat: THREE.ShaderMaterial;
+  private previewLight: THREE.PointLight;
+  private previewTime = 0;
+  private lastPreviewSunPos = new THREE.Vector3();
+  private lastPreviewRadius = 2.6;
+  private previewWasActive = false;
+
   constructor(private scene: THREE.Scene, private physics: Physics, private props: Destructibles, private chunks: Chunks, private fx: Effects, private sfx: Sfx, kit: Kit, private playerCollider: () => RAPIER.Collider) {
     this.meteorRock = piece(kit, 'Rock_B');
+    this.previewSunMat = createSolarMaterial(0.15, 0.95);
+    this.previewSun = new THREE.Mesh(new THREE.SphereGeometry(1, 36, 24), this.previewSunMat);
+    this.previewSun.visible = false;
+    this.previewCoronaMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(2.4, 0.72, 0.08),
+      transparent: true,
+      opacity: 0.34,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.BackSide,
+    });
+    this.previewCorona = new THREE.Mesh(new THREE.SphereGeometry(1.36, 24, 16), this.previewCoronaMat);
+    this.previewSun.add(this.previewCorona);
+    this.scene.add(this.previewSun);
+
+    const sig = this.fx.createSigil(new THREE.Color(3.4, 2.3, 0.35));
+    this.previewSigil = sig.mesh;
+    this.previewSigilMat = sig.mat;
+    this.previewSigil.visible = false;
+    this.scene.add(this.previewSigil);
+
+    this.previewLight = new THREE.PointLight(0xffb845, 0, 80, 1.2);
+    this.scene.add(this.previewLight);
+  }
+
+  /** Update the live Zenith solar orb + ground magic circle while the player is charging Zenith. */
+  updateZenithPreview(charge: number, sunPos: THREE.Vector3, groundTarget: THREE.Vector3, dt: number): void {
+    const active = charge > 0.02;
+    this.previewSun.visible = active;
+    this.previewSigil.visible = active;
+    if (active && !this.previewWasActive) this.sfx.zenithCharge();
+    this.previewWasActive = active;
+    if (!active) {
+      this.previewLight.intensity = 0;
+      return;
+    }
+    this.previewTime += dt;
+    const ease = 1 - (1 - charge) * (1 - charge);
+    const radius = 0.65 + ease * 4.4;
+    this.lastPreviewRadius = radius;
+    this.lastPreviewSunPos.copy(sunPos);
+
+    this.previewSun.position.copy(sunPos);
+    this.previewSun.scale.setScalar(radius);
+    this.previewSun.rotation.y += dt * 0.7;
+    this.previewSunMat.uniforms['uTime']!.value = this.previewTime * 1.4;
+    this.previewCorona.scale.setScalar(1.26 + Math.sin(this.previewTime * 12) * 0.06);
+    this.previewCoronaMat.opacity = 0.35 + charge * 0.25;
+
+    this.previewLight.position.copy(sunPos);
+    this.previewLight.intensity = 120 + charge * 580;
+
+    const gy = heightAt(groundTarget.x, groundTarget.z) + 0.18;
+    const sigilR = 4.5 + ease * 13.5;
+    this.previewSigil.position.set(groundTarget.x, gy, groundTarget.z);
+    this.previewSigil.scale.setScalar(sigilR);
+    this.previewSigilMat.uniforms['uTime']!.value = this.previewTime * 1.5;
+    this.previewSigilMat.uniforms['uAlpha']!.value = 0.55 + charge * 0.6;
+
+    // Swirling rising golden embers from the ground circle & sun surface!
+    for (let i = 0; i < 4; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const r = sigilR * (0.4 + Math.random() * 0.6);
+      this.fx.glow.spawn({
+        pos: new THREE.Vector3(groundTarget.x + Math.cos(a) * r, gy + 0.2, groundTarget.z + Math.sin(a) * r),
+        vel: new THREE.Vector3(-Math.sin(a) * 3, 5 + Math.random() * 6, Math.cos(a) * 3),
+        life: 0.6 + Math.random() * 0.5,
+        size: 0.45 + charge * 0.45,
+        sizeEnd: 0,
+        colour: new THREE.Color(4.5, 2.8, 0.5),
+        drag: 1.2,
+      });
+    }
+    for (let i = 0; i < 3; i++) {
+      const dir = randomInSphere(new THREE.Vector3(), 1).normalize();
+      this.fx.glow.spawn({
+        pos: sunPos.clone().addScaledVector(dir, radius * 1.05),
+        vel: dir.multiplyScalar(2.5 + charge * 5),
+        life: 0.35 + Math.random() * 0.25,
+        size: 0.55 + charge * 0.6,
+        sizeEnd: 0,
+        colour: new THREE.Color(5, 2.1, 0.3),
+        drag: 2.2,
+      });
+    }
+    // Subtle escalating rumble as the miniature sun grows.
+    this.fx.shake(charge * 0.045);
   }
 
   cast(c: CastRequest): void {
     if (c.spell === 'cleave') this.cleave(c);
     else if (c.spell === 'fireball') this.fireball(c);
     else if (c.spell === 'push') this.push(c);
-    else this.meteor(c);
+    else if (c.spell === 'meteor') this.meteor(c);
+    else this.zenith(c);
   }
 
   update(dt: number): void {
@@ -176,7 +361,7 @@ export class Spells {
         // Buildings and loose pieces: cut exactly along the plane once the blade reaches them.
         let cutsThisFrame = 0;
         for (const ch of this.chunks.near(edgeCentre, reach * 1.6 + 6)) {
-          if (done.has(ch.id) || cutsThisFrame >= 3) continue;
+          if (!ch.alive || done.has(ch.id) || cutsThisFrame >= 6) continue;
           const p = this.chunks.centre(ch);
           if (Math.abs(plane.distanceToPoint(p)) > ch.radius) continue;
           const rel = p.clone().sub(eye);
@@ -185,18 +370,18 @@ export class Spells {
           if (Math.abs(p.clone().sub(mesh.position).dot(swipe)) > reach * 1.6 + ch.radius) continue;
           done.add(ch.id);
           // Pieces fall sideways across the view rather than away from it.
-          const pieces = this.chunks.cut(ch, plane, swipe.clone().multiplyScalar(1.3 * power).add(new THREE.Vector3(0, 0.2, 0)), 0.6 * power, swipe);
+          const pieces = this.chunks.cut(ch, plane, swipe.clone().multiplyScalar(1.4 * power).add(new THREE.Vector3(0, 0.25, 0)), 0.7 * power, swipe);
           if (!pieces) continue;
           cutsThisFrame++;
           for (const n of pieces) done.add(n.id);
-          const big = ch.extent > 4;
-          this.fx.freeze(big ? 0.08 : 0.04);
-          this.fx.shake(big ? 0.45 : 0.12);
-          if (big) this.fx.punch(0.35, 0.8, 0.05, 0.15);
+          const big = ch.extent > 3.5;
+          this.fx.freeze(big ? 0.085 : 0.04);
+          this.fx.shake(big ? 0.55 : 0.16);
+          if (big) this.fx.punch(0.38, 0.65, 0.09, 0.16, 0x9be6ff);
         }
         // Props in the blade's path.
         for (const b of this.props.bodiesNear(edgeCentre, reach * 1.05)) {
-          if (b.kind === 'chunk') continue;
+          if (b.kind === 'chunk' || !this.props.isLive(b)) continue;
           const p = this.props.centreOf(b);
           if (Math.abs(plane.distanceToPoint(p)) > 1.1 * grow) continue;
           const along = tmp.copy(p).sub(mesh.position);
@@ -270,6 +455,7 @@ export class Spells {
     let carves = 0;
     const list = this.chunks.near(at, radius).sort((a, b) => this.chunks.centre(a).distanceTo(at) - this.chunks.centre(b).distanceTo(at));
     for (const ch of list) {
+      if (!ch.alive) continue;
       const centre = this.chunks.centre(ch);
       const off = centre.clone().sub(at);
       const d = Math.max(0, off.length() - ch.radius * 0.5);
@@ -296,9 +482,10 @@ export class Spells {
     const power = 0.85 + c.power * 0.5;
     const dir = c.target.clone().sub(c.origin).normalize();
     const pos = c.origin.clone().addScaledVector(dir, 0.4);
-    const vel = dir.clone().multiplyScalar(44);
-    const core = new THREE.Mesh(new THREE.SphereGeometry(0.32 * power, 20, 14), new THREE.MeshBasicMaterial({ color: new THREE.Color(6, 3, 1.2) }));
-    const shell = new THREE.Mesh(new THREE.SphereGeometry(0.55 * power, 20, 14), new THREE.MeshBasicMaterial({ color: new THREE.Color(3, 0.8, 0.12), transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false }));
+    const vel = dir.clone().multiplyScalar(46);
+    const coreMat = createSolarMaterial(0.08, 1.05);
+    const core = new THREE.Mesh(new THREE.SphereGeometry(0.38 * power, 24, 16), coreMat);
+    const shell = new THREE.Mesh(new THREE.SphereGeometry(0.66 * power, 20, 14), new THREE.MeshBasicMaterial({ color: new THREE.Color(3.2, 0.9, 0.12), transparent: true, opacity: 0.48, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.BackSide }));
     core.add(shell);
     core.position.copy(pos);
     this.scene.add(core);
@@ -325,6 +512,8 @@ export class Spells {
         else if (life > 2.5) explodeAt = pos.clone();
         if (!explodeAt) pos.addScaledVector(vel, dt);
         core.position.copy(explodeAt ?? pos);
+        coreMat.uniforms['uTime']!.value = life * 3.2;
+        core.rotation.y += dt * 4.5;
         shell.scale.setScalar(1 + Math.sin(life * 40) * 0.12);
         light.set(core.position);
         // Fire trail.
@@ -358,7 +547,7 @@ export class Spells {
     this.sfx.boom(0.9 * strength, at);
     this.breakChunks(at, radius * 1.3, new THREE.Vector3(2.3, 2.3, 2.3).multiplyScalar(radius / 6.5), 9 * strength, 2);
     for (const b of this.props.bodiesNear(at, radius * 1.6)) {
-      if (b.kind === 'chunk') continue;
+      if (b.kind === 'chunk' || !this.props.isLive(b)) continue;
       const c = this.props.centreOf(b);
       const off = c.clone().sub(at);
       const d = off.length();
@@ -419,7 +608,7 @@ export class Spells {
         const ahead = origin.clone().addScaledVector(fwd, Math.min(wave.r, range));
         this.fx.blast(ahead.x, ahead.z, 5, 1.1, 0.8);
         for (const b of this.props.bodiesNear(origin, Math.min(wave.r, range))) {
-          if (struck.has(b) || b.kind === 'chunk') continue;
+          if (struck.has(b) || b.kind === 'chunk' || !this.props.isLive(b)) continue;
           const p = this.props.centreOf(b);
           const off = p.clone().sub(origin);
           const d = off.length();
@@ -432,7 +621,7 @@ export class Spells {
           else this.props.push(b, dv, 2.5);
         }
         for (const ch of this.chunks.near(origin, Math.min(wave.r, range))) {
-          if (ch.fixed || shoved.has(ch.id)) continue;
+          if (!ch.alive || ch.fixed || shoved.has(ch.id)) continue;
           const off = this.chunks.centre(ch).sub(origin);
           const d = off.length();
           if (off.normalize().dot(fwd) < coneCos && d > 2.5) continue;
@@ -460,8 +649,8 @@ export class Spells {
     rock.add(glow);
     glow.scale.setScalar(1 / (1.6 * power));
     const light = this.fx.attachLight(0xff7a2a, 160, 40);
-    // Warning marker on the ground.
-    this.fx.ring(target.clone().setY(target.y + 0.1), new THREE.Vector3(0, 1, 0), new THREE.Color(3, 1.2, 0.3), 4.5, 4.4, 0.65, 0.08);
+    // Warning arcane rune sigil on the ground.
+    this.fx.sigil(target.clone().setY(target.y + 0.15), new THREE.Color(3.4, 1.3, 0.25), 5.6, 5.2, 0.72);
     this.sfx.whoosh(0.8, 300, 90, 1, 0.5);
     this.sfx.shimmer(220, 0.1, 0.8);
     const duration = 0.62;
@@ -524,7 +713,7 @@ export class Spells {
     this.breakChunks(at, radius * 1.7, new THREE.Vector3(radius * 0.65, radius * 0.85, radius * 0.65), 15, 3);
     // Direct blast.
     for (const b of this.props.bodiesNear(at, radius * 2.2)) {
-      if (b.kind === 'chunk') continue;
+      if (b.kind === 'chunk' || !this.props.isLive(b)) continue;
       const c = this.props.centreOf(b);
       const off = c.clone().sub(at);
       const d = off.length();
@@ -544,7 +733,7 @@ export class Spells {
         wave += dt * 38;
         if (Math.random() < 0.6) this.fx.blast(at.x, at.z, wave, 1, 0.5);
         for (const b of this.props.bodiesNear(at, wave)) {
-          if (hopped.has(b)) continue;
+          if (hopped.has(b) || !this.props.isLive(b)) continue;
           const c = this.props.centreOf(b);
           const d = c.distanceTo(at);
           if (d < from) { hopped.add(b); continue; }
@@ -559,4 +748,200 @@ export class Spells {
       },
     });
   }
+
+  // ---- Zenith: colossal blazing miniature Sun + rotating golden magic circle ----
+
+  private zenith(c: CastRequest): void {
+    const power = 0.75 + clamp01(c.power) * 0.55;
+    const target = c.target.clone();
+    target.y = heightAt(target.x, target.z);
+    const fromCharged = this.previewWasActive;
+    this.previewSun.visible = false;
+    this.previewSigil.visible = false;
+    this.previewLight.intensity = 0;
+    this.previewWasActive = false;
+
+    const sunRadius = fromCharged ? Math.max(2.6, this.lastPreviewRadius) : 4.2 * power;
+    const start = fromCharged
+      ? this.lastPreviewSunPos.clone()
+      : target.clone().add(new THREE.Vector3(0, 22, 0));
+
+    const sunMat = createSolarMaterial(0.17, 0.96);
+    const sun = new THREE.Mesh(new THREE.SphereGeometry(1, 36, 24), sunMat);
+    const coronaMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(2.5, 0.78, 0.08),
+      transparent: true,
+      opacity: 0.36,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.BackSide,
+    });
+    const corona = new THREE.Mesh(new THREE.SphereGeometry(1.38, 24, 16), coronaMat);
+    sun.add(corona);
+    sun.position.copy(start);
+    sun.scale.setScalar(fromCharged ? sunRadius : 0.4);
+    this.scene.add(sun);
+
+    const sig = this.fx.createSigil(new THREE.Color(2.9, 1.95, 0.22));
+    const sigilR = 15 * power;
+    sig.mesh.position.set(target.x, target.y + 0.26, target.z);
+    sig.mesh.scale.setScalar(fromCharged ? sigilR : 3);
+    this.scene.add(sig.mesh);
+
+    const light = this.fx.attachLight(0xffb840, 520 * power, 95);
+    if (!fromCharged) this.sfx.zenithCharge();
+    this.sfx.whoosh(0.95, 280, 70, 1.1, 0.45);
+    this.fx.shake(0.35);
+
+    const chargeDur = fromCharged ? 0.0 : 0.9;
+    const fallDur = 0.62;
+    let t = 0;
+    this.active.push({
+      update: (dt) => {
+        t += dt;
+        sunMat.uniforms['uTime']!.value = t * 1.8;
+        sig.mat.uniforms['uTime']!.value = t * 1.8;
+        sun.rotation.y += dt * 1.1;
+
+        if (t < chargeDur) {
+          const ck = t / chargeDur;
+          const ease = 1 - (1 - ck) * (1 - ck);
+          sun.scale.setScalar(0.5 + ease * (sunRadius - 0.5));
+          sig.mesh.scale.setScalar(3 + ease * (sigilR - 3));
+          sig.mat.uniforms['uAlpha']!.value = 0.45 + ck * 0.7;
+          light.set(sun.position);
+          for (let i = 0; i < 6; i++) {
+            const a = Math.random() * Math.PI * 2;
+            const r = (3 + ease * sigilR) * (0.45 + Math.random() * 0.55);
+            this.fx.glow.spawn({
+              pos: new THREE.Vector3(target.x + Math.cos(a) * r, target.y + 0.3, target.z + Math.sin(a) * r),
+              vel: new THREE.Vector3(-Math.sin(a) * 4, 8 + Math.random() * 8, Math.cos(a) * 4),
+              life: 0.65,
+              size: 0.7,
+              sizeEnd: 0,
+              colour: new THREE.Color(5, 3, 0.5),
+              drag: 1.2,
+            });
+          }
+          return true;
+        }
+
+        const ft = t - chargeDur;
+        const k = Math.min(1, ft / fallDur);
+        const drop = k * k * k;
+        sun.position.lerpVectors(start, target.clone().add(new THREE.Vector3(0, sunRadius * 0.35, 0)), drop);
+        sun.scale.setScalar(sunRadius * (1 + k * 0.18));
+        corona.scale.setScalar(1.32 + Math.sin(t * 25) * 0.08);
+        sig.mesh.scale.setScalar(sigilR * (1 + k * 0.25));
+        sig.mat.uniforms['uAlpha']!.value = 1.15;
+        light.set(sun.position);
+
+        // Blazing solar wake particles!
+        for (let i = 0; i < 14; i++) {
+          const off = randomInSphere(new THREE.Vector3(), sunRadius * 0.85);
+          this.fx.glow.spawn({
+            pos: sun.position.clone().add(off),
+            vel: randomInSphere(new THREE.Vector3(), 5).add(new THREE.Vector3(0, 6, 0)),
+            life: 0.45 + Math.random() * 0.45,
+            size: 2.6 * power,
+            sizeEnd: 0.2,
+            colour: Math.random() < 0.5 ? new THREE.Color(6, 3.8, 1.0) : new THREE.Color(4.5, 1.4, 0.15),
+            colourEnd: new THREE.Color(0.8, 0.12, 0.02),
+            gravity: -4,
+            drag: 1.4,
+          });
+        }
+
+        if (k < 1) return true;
+        light.release();
+        this.scene.remove(sun, sig.mesh);
+        sun.geometry.dispose(); sunMat.dispose();
+        corona.geometry.dispose(); coronaMat.dispose();
+        sig.mesh.geometry.dispose(); sig.mat.dispose();
+        this.solarImpact(target, 14.5 * power);
+        return false;
+      },
+    });
+  }
+
+  private solarImpact(at: THREE.Vector3, radius: number): void {
+    const craterR = radius * 0.88;
+    this.onCrater?.(at.x, at.z, craterR, Math.min(5.2, radius * 0.34));
+    const floor = at.clone().setY(heightAt(at.x, at.z));
+    const up = new THREE.Vector3(0, 1, 0);
+
+    // Cataclysmic solar fireball, rising pillar of light, triple shockwave rings & golden sigil flash.
+    this.fx.fireBurst(at.clone().add(new THREE.Vector3(0, 2.5, 0)), radius * 0.78);
+    this.fx.dust(at, radius * 1.1, 130, new THREE.Color(0.68, 0.54, 0.38));
+    this.fx.light(at.clone().add(new THREE.Vector3(0, 8, 0)), 0xffb845, 920, 1.4, radius * 6.5);
+    this.fx.sigil(at.clone().setY(at.y + 0.4), new THREE.Color(3.6, 2.2, 0.32), radius * 0.8, radius * 2.5, 1.25);
+    this.fx.ring(at.clone().setY(at.y + 1.0), up, new THREE.Color(4.0, 2.3, 0.5), 1.5, radius * 3.2, 0.85, 0.28);
+    this.fx.ring(at.clone().setY(at.y + 1.4), up, new THREE.Color(3.0, 1.1, 0.22), 1.5, radius * 4.8, 1.35, 0.16);
+    this.fx.scorch(at, radius * 0.9);
+    this.fx.blast(at.x, at.z, radius * 3.6, 2.8, 3.0);
+
+    // Towering golden-orange solar column rising skyward!
+    for (let i = 0; i < 120; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const r = Math.random() * radius * 0.42;
+      const h = Math.random() * 14;
+      this.fx.glow.spawn({
+        pos: new THREE.Vector3(floor.x + Math.cos(a) * r, floor.y + h, floor.z + Math.sin(a) * r),
+        vel: new THREE.Vector3(Math.cos(a) * 4, 16 + Math.random() * 24, Math.sin(a) * 4),
+        life: 0.7 + Math.random() * 0.8,
+        size: 3.0 + Math.random() * 2.2,
+        sizeEnd: 0.4,
+        colour: i % 2 ? new THREE.Color(4.5, 2.5, 0.45) : new THREE.Color(3.4, 0.95, 0.12),
+        colourEnd: new THREE.Color(0.7, 0.1, 0.02),
+        gravity: -5,
+        drag: 1.2,
+      });
+    }
+
+    this.fx.shake(1.35);
+    this.fx.freeze(0.14);
+    this.fx.punch(1.05, 1.1, 0.20, 0.52, 0xffd27a);
+    this.sfx.zenithImpact(at);
+
+    // Massive destruction of buildings, ruins, trees & props!
+    this.breakChunks(at, radius * 1.9, new THREE.Vector3(radius * 0.8, radius * 1.1, radius * 0.8), 20, 6);
+    for (const b of this.props.bodiesNear(at, radius * 2.6)) {
+      if (b.kind === 'chunk' || !this.props.isLive(b)) continue;
+      const c = this.props.centreOf(b);
+      const off = c.clone().sub(at);
+      const d = off.length();
+      const fall = 1 - Math.min(1, d / (radius * 2.6));
+      const dir = off.setY(0).normalize();
+      const dv = dir.multiplyScalar(14 + 22 * fall).add(new THREE.Vector3(0, 18 + 26 * fall, 0));
+      if (b.kind === 'prop' && d < radius * 1.35) this.props.shatter(b.ref as Prop, dv, 10 + 8 * fall, 8);
+      else this.props.push(b, dv, 4.2);
+    }
+
+    // Colossal rolling seismic shockwave across the entire valley!
+    const hopped = new Set<unknown>();
+    let wave = radius * 2.4;
+    const maxR = radius * 6.5;
+    this.active.push({
+      update: (dt) => {
+        const from = wave;
+        wave += dt * 48;
+        if (Math.random() < 0.7) this.fx.blast(at.x, at.z, wave, 1.4, 0.65);
+        for (const b of this.props.bodiesNear(at, wave)) {
+          if (hopped.has(b) || !this.props.isLive(b)) continue;
+          const c = this.props.centreOf(b);
+          const d = c.distanceTo(at);
+          if (d < from) { hopped.add(b); continue; }
+          hopped.add(b);
+          const fall = 1 - Math.min(1, d / maxR);
+          const out = c.clone().sub(at).setY(0).normalize();
+          const dv = out.multiplyScalar(4 + 7 * fall).add(new THREE.Vector3(0, 6 + 11 * fall, 0));
+          if (b.kind === 'chunk') { const ch = this.chunks.chunkOf(b); if (ch) this.chunks.push(ch, dv, 2.2); }
+          else this.props.push(b, dv, 2.2);
+        }
+        return wave < maxR;
+      },
+    });
+  }
 }
+
+function clamp01(v: number): number { return Math.max(0, Math.min(1, v)); }

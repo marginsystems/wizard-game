@@ -15,13 +15,14 @@ function handWorld(pose: Pose): P3[] {
   thumb.forEach(([x, y], i) => { out[1 + i] = { x: x!, y: y!, z: -0.01 }; });
   const bases = [0.03, 0.008, -0.014, -0.034];
   bases.forEach((bx, f) => {
-    const ext = pose === 'open' || (pose === 'point' && f === 0) || (pose === 'pinch' && f > 0) || (pose === 'other' && f < 2);
+    const ext = pose === 'open' || (pose === 'point' && f === 0) || (pose === 'peace' && f <= 1) || (pose === 'pinch' && f > 0) || (pose === 'other' && f < 2);
     const i = 5 + f * 4;
     out[i] = { x: bx, y: -0.03, z: 0 };
     if (ext) {
-      out[i + 1] = { x: bx, y: -0.065, z: 0 };
-      out[i + 2] = { x: bx, y: -0.085, z: 0 };
-      out[i + 3] = { x: bx, y: -0.105, z: 0 };
+      const spread = pose === 'peace' ? (f === 0 ? 0.012 : -0.012) : 0;
+      out[i + 1] = { x: bx + spread * 0.3, y: -0.065, z: 0 };
+      out[i + 2] = { x: bx + spread * 0.7, y: -0.085, z: 0 };
+      out[i + 3] = { x: bx + spread, y: -0.105, z: 0 };
     } else {
       out[i + 1] = { x: bx, y: -0.05, z: -0.025 };
       out[i + 2] = { x: bx, y: -0.035, z: -0.035 };
@@ -42,25 +43,26 @@ export function syntheticFrame(t: number, pose: Pose, cx: number, cy: number, sc
   };
 }
 
-const SCRIPT: Record<SpellKind, { pose: Pose; move: (k: number) => { x: number; y: number; s: number } }> = {
-  cleave: { pose: 'open', move: (k) => ({ x: 0.3 + 0.45 * k, y: 0.45 + 0.18 * k, s: 1 }) },
+const SCRIPT: Record<SpellKind, { pose: Pose; move: (k: number) => { x: number; y: number; s: number }; dur?: number }> = {
+  cleave: { pose: 'open', move: (k) => ({ x: 0.25 + 0.55 * k, y: 0.45 + 0.14 * k, s: 1 }) },
   fireball: { pose: 'point', move: (k) => ({ x: 0.5, y: 0.6 - 0.25 * k, s: 1 + 0.4 * k }) },
   push: { pose: 'open', move: (k) => ({ x: 0.5, y: 0.5, s: 1 + 0.8 * k }) },
   meteor: { pose: 'fist', move: (k) => ({ x: 0.5, y: 0.3 + 0.4 * k, s: 1 }) },
+  zenith: { pose: 'peace', move: (k) => ({ x: 0.5, y: 0.55 - 0.12 * k, s: 1 }), dur: 1650 },
 };
 
-/** Plays a gesture into a sink over ~0.7 s of real time. */
+/** Plays a gesture into a sink over ~0.75 s (or ~1.65 s for Zenith) of real time. */
 export function playGesture(kind: SpellKind, sink: (f: HandFrame | null) => void): Promise<void> {
-  const { pose, move } = SCRIPT[kind];
+  const { pose, move, dur = 750 } = SCRIPT[kind];
   const start = performance.now();
   return new Promise((resolve) => {
     const tick = (): void => {
       const now = performance.now();
       const e = now - start;
-      const k = Math.min(1, Math.max(0, (e - 300) / 140));
+      const k = Math.min(1, Math.max(0, (e - 260) / (dur > 1000 ? dur - 400 : 140)));
       const m = move(k);
       sink(syntheticFrame(now, pose, m.x, m.y, m.s));
-      if (e < 750) requestAnimationFrame(tick);
+      if (e < dur) requestAnimationFrame(tick);
       else { sink(null); resolve(); }
     };
     tick();

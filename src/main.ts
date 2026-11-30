@@ -24,6 +24,7 @@ import { GestureRecognizer, type GestureEvent, type SpellKind } from './hand/ges
 import { CamOverlay } from './hand/overlay.ts';
 import { HandSteer } from './hand/steer.ts';
 import { MagicHand } from './magic-hand.ts';
+import { FirstPersonStaff } from './fp-staff.ts';
 import { playGesture } from './hand/synthetic.ts';
 import { installUiSprings } from './util.ts';
 
@@ -40,9 +41,9 @@ async function main(): Promise<void> {
   renderer.setPixelRatio(MAX_DPR);
   renderer.setSize(innerWidth, innerHeight);
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.toneMapping = THREE.NeutralToneMapping;
-  renderer.toneMappingExposure = 1.0;
+  renderer.toneMappingExposure = 1.04;
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.05, 1500);
@@ -117,6 +118,7 @@ async function main(): Promise<void> {
   const gestures = new GestureRecognizer();
   const overlay = new CamOverlay($<HTMLCanvasElement>('cam'), $('cam-label'), tracker.video);
   const magicHand = new MagicHand(camera);
+  const fpStaff = new FirstPersonStaff(camera);
   const steer = new HandSteer();
   const pendingGestures: GestureEvent[] = [];
   let handFrame: HandFrame | null = null;
@@ -232,9 +234,10 @@ async function main(): Promise<void> {
     const up = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 1).normalize();
     let origin: THREE.Vector3;
     if (player.firstPerson && magicHand.visible()) origin = magicHand.palmWorld();
-    else if (player.firstPerson) origin = camera.position.clone().addScaledVector(right, 0.25).addScaledVector(up, -0.2).addScaledVector(aim, 0.6);
+    else if (player.firstPerson) origin = fpStaff.tipWorld();
     else origin = player.staffTipWorld();
     player.cast(spell);
+    fpStaff.triggerCast(spell, screenDir);
     spells.cast({ spell, origin, aim, target: aimTarget(new THREE.Vector3()), camRight: right, camUp: up, screenDir, power, eye: camera.position.clone(), cut: cutThrough(at, screenDir) });
     hud.cast(spell, now);
   };
@@ -261,8 +264,14 @@ async function main(): Promise<void> {
   });
 
   // ---- loop ------------------------------------------------------------------
-  const clock = new THREE.Clock();
+  let lastFrameMs = performance.now();
   const sparkle = new THREE.Color(1, 1.8, 3.2);
+  const moteCol = new THREE.Color(1.4, 1.3, 0.7);
+  const smokeCol = new THREE.Color(0.86, 0.88, 0.92);
+  let keyZenithHold = 0;
+  let keyZenithHeld = false;
+  let chimneyTimer = 0;
+  let moteTimer = 0;
   // Adaptive resolution: if frames run long for a second, render fewer pixels; recover when there is headroom.
   let dpr = MAX_DPR, slowFor = 0, fastFor = 0;
   const adaptResolution = (raw: number): void => {
@@ -276,15 +285,24 @@ async function main(): Promise<void> {
       post.resize(innerWidth, innerHeight);
     }
   };
+  const CUE_LABEL: Record<SpellKind, string> = {
+    cleave: 'Pinch · Drag to slice',
+    fireball: 'Point · Flick Fireball',
+    push: 'Open Palm · Push Forward',
+    meteor: 'Fist · Slam Down',
+    zenith: 'Peace · Charging Zenith',
+  };
   const frame = (): void => {
-    const raw = clock.getDelta();
+    const tMs = performance.now();
+    const raw = Math.max(0, (tMs - lastFrameMs) / 1000);
+    lastFrameMs = tMs;
     adaptResolution(raw);
     const dt = Math.min(raw, 1 / 20);
     const gdt = dt * fx.timeScale();
     now += dt;
 
     tracker.poll();
-    if (playing && handMode) steer.update(tracker.other, performance.now(), dt);
+    if (playing && handMode) steer.update(tracker.other, tMs, dt);
     else if (steer.mode !== 'idle' || steer.forward || steer.yawRate) steer.reset();
     player.handMove.strafe = steer.strafe;
     player.handMove.forward = steer.forward;
@@ -304,14 +322,39 @@ async function main(): Promise<void> {
         hud.banner(`camera ${({ s: 'small', m: 'medium', l: 'large', off: 'hidden' } as const)[camSize]}`);
       }
       const keyed: [string, SpellKind][] = [['Digit1', 'cleave'], ['Digit2', 'fireball'], ['Digit3', 'push'], ['Digit4', 'meteor'], ['KeyE', 'push'], ['KeyQ', 'meteor']];
-      for (const [code, k] of keyed) if (input.wasPressed(code)) cast(k, { x: Math.random() < 0.5 ? 1 : -1, y: (Math.random() - 0.5) * 0.8 }, 0.5);
+      for (const [code, k] of keyed) if (input.wasPressed(code)) cast(k, { x: Math.random() < 0.5 ? 1 : -1, y: (Math.random() - 0.5) * 0.8 }, 0.55);
+
+      // Hold 5 / F / Minus to levitate & charge Zenith, release to hurl (or quick-tap for auto buildup).
+      const zenithKeyDown = input.keys.has('Digit5') || input.keys.has('KeyF') || input.keys.has('Minus');
+      if (zenithKeyDown && hud.ready('zenith', now)) {
+        keyZenithHeld = true;
+        keyZenithHold = Math.min(1.5, keyZenithHold + dt);
+      } else if (keyZenithHeld) {
+        const held = keyZenithHold;
+        keyZenithHeld = false;
+        keyZenithHold = 0;
+        const power = held < 0.22 ? 0.85 : Math.min(1, held / 1.4);
+        cast('zenith', { x: 0, y: 1 }, power);
+      }
+
       for (const c of input.takeClicks()) {
         if (c.button === 0) {
-          const len = Math.hypot(c.dx, c.dy);
-          cast('cleave', len > 4 ? { x: c.dx / len, y: c.dy / len } : { x: 1, y: 0.15 }, Math.min(1, len / 120));
-        } else if (c.button === 2) cast('fireball', { x: 0, y: -1 }, 0.5);
+          if (c.drawn && c.fromNdc && c.toNdc) {
+            const dx = (c.toNdc.x - c.fromNdc.x) * camera.aspect;
+            const dy = -(c.toNdc.y - c.fromNdc.y);
+            const len = Math.hypot(dx, dy);
+            cast('cleave', len > 0.02 ? { x: dx / len, y: dy / len } : { x: 1, y: 0.1 }, Math.min(1, 0.5 + len * 0.8), c.fromNdc);
+          } else {
+            const len = Math.hypot(c.dx, c.dy);
+            cast('cleave', len > 4 ? { x: c.dx / len, y: c.dy / len } : { x: 1, y: 0.15 }, Math.min(1, 0.35 + len / 120));
+          }
+        } else if (c.button === 2) cast('fireball', { x: 0, y: -1 }, 0.6);
       }
-    } else input.takeClicks();
+    } else {
+      input.takeClicks();
+      keyZenithHeld = false;
+      keyZenithHold = 0;
+    }
     // Gesture dirs are already scaled by the webcam aspect; undo that here so cutThrough's viewport conversion yields the tracked swipe direction.
     for (const g of pendingGestures.splice(0)) {
       if (!playing) continue;
@@ -321,16 +364,32 @@ async function main(): Promise<void> {
         cast(g.spell, { x: (b.x - a.x) * camera.aspect, y: -(b.y - a.y) }, g.power, a);
       } else cast(g.spell, { x: g.dir.x / gestures.aspect * camera.aspect, y: g.dir.y }, g.power, handToNdc(g.at));
     }
-    // The cut being drawn, and the movement joystick.
-    const drawing = playing ? gestures.state.draw : null;
-    if (drawing) {
+
+    // The cut being drawn (hand pinch OR mouse hold-drag) engages precision Cleave time-slow!
+    const handDraw = playing ? gestures.state.draw : null;
+    const mouseCut = playing ? input.mouseCut : null;
+    if (handDraw) {
       const px = (p: { x: number; y: number }): { x: number; y: number } => { const n = handToNdc(p); return { x: (n.x + 1) / 2 * innerWidth, y: (1 - n.y) / 2 * innerHeight }; };
-      hud.drawCut(px(drawing.from), px(drawing.to));
-    } else hud.drawCut(null);
+      hud.drawCut(px(handDraw.from), px(handDraw.to));
+    } else if (mouseCut) {
+      hud.drawCut(mouseCut.from, mouseCut.to);
+    } else {
+      hud.drawCut(null);
+    }
+    const drawingCut = !!(handDraw || mouseCut);
+    fx.setSlowMo(drawingCut ? 1 : 0);
+
+    // Interactive Zenith solar charge (from Peace hand gesture OR holding 5/F/- key).
+    const keyZenithCharge = keyZenithHeld && keyZenithHold > 0.14 ? Math.min(1, (keyZenithHold - 0.14) / 1.3) : 0;
+    const zenithCharge = playing ? Math.max(gestures.state.zenithCharge, keyZenithCharge) : 0;
+    player.setZenithCharge(zenithCharge);
+    fx.setSolarGlow(zenithCharge);
+
     steer.aspect = gestures.aspect;
     hud.stick(handMode && playing && steer.mode === 'grab', steer.stick.x, steer.stick.y);
 
-    player.update(gdt, playing ? input : null, playing && input.locked);
+    // Player moves in real-ish time during precision Cleave aim (only world slows!).
+    player.update(drawingCut ? dt * 0.45 : gdt, playing ? input : null, playing && input.locked);
     physics.step(gdt, () => {});
     props.update(gdt);
     chunks.update(gdt);
@@ -344,19 +403,94 @@ async function main(): Promise<void> {
     stream.material.uniforms['uTime']!.value += gdt;
     sfx.setListener(camera.position);
 
+    // Live Zenith sun orb overhead + giant rotating golden magic circle on the ground!
+    if (zenithCharge > 0.02) {
+      const target = aimTarget(new THREE.Vector3());
+      const sunOrigin = player.firstPerson
+        ? camera.position.clone().add(camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(9)).add(new THREE.Vector3(0, 4.8, 0))
+        : player.position.clone().add(new THREE.Vector3(0, 6.2 + zenithCharge * 3.5, 0));
+      spells.updateZenithPreview(zenithCharge, sunOrigin, target, dt);
+    } else {
+      spells.updateZenithPreview(0, player.position, player.position, dt);
+    }
+
+    // Spin windmill sails while the windmill tower stands intact.
+    if (town.windmillRotor) {
+      const intact = chunks.hasIntact(town.windmillTowerName);
+      town.windmillRotor.visible = intact;
+      if (intact) town.windmillRotor.rotation.z -= gdt * 0.65;
+    }
+
+    // Gentle storybook chimney smoke & sunlit meadow pollen motes.
+    chimneyTimer += gdt;
+    if (chimneyTimer > 0.28) {
+      chimneyTimer = 0;
+      for (const ch of town.chimneys) {
+        fx.smoke.spawn({
+          pos: ch.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.3, 0, (Math.random() - 0.5) * 0.3)),
+          vel: new THREE.Vector3(0.45 + Math.random() * 0.25, 1.3 + Math.random() * 0.4, -0.25),
+          life: 3.4,
+          size: 0.65,
+          sizeEnd: 2.3,
+          colour: smokeCol,
+          alpha: 0.22,
+          gravity: -0.15,
+          drag: 0.3,
+        });
+      }
+    }
+    moteTimer += gdt;
+    if (moteTimer > 0.14) {
+      moteTimer = 0;
+      const mp = player.position.clone().add(new THREE.Vector3((Math.random() - 0.5) * 26, Math.random() * 5 - 0.5, (Math.random() - 0.5) * 26));
+      mp.y = Math.max(mp.y, heightAt(mp.x, mp.z) + 0.5);
+      fx.glow.spawn({
+        pos: mp,
+        vel: new THREE.Vector3((Math.random() - 0.5) * 0.7, 0.25 + Math.random() * 0.35, (Math.random() - 0.5) * 0.7),
+        life: 2.6 + Math.random() * 1.4,
+        size: 0.11,
+        sizeEnd: 0,
+        colour: moteCol,
+        drag: 0.4,
+      });
+    }
+
     field.uTime.value += gdt;
     field.uCenter.value.set(camera.position.x, camera.position.z);
     field.uPlayer.value.copy(player.feet());
 
     const st = gestures.state;
-    const charge = Math.min(1, st.speed / 8 + Math.max(0, st.growth) / 3);
+    const charge = Math.max(zenithCharge, Math.min(1, st.speed / 8 + Math.max(0, st.growth) / 3));
+    const readySpell: SpellKind | null = zenithCharge > 0.02 ? 'zenith' : drawingCut ? 'cleave' : (handMode && handFrame ? st.readySpell : null);
+    player.setStaffSpell(readySpell);
+    fpStaff.update(
+      dt,
+      player.view.value > 0.45,
+      player.yaw,
+      player.pitch,
+      player.horizSpeed(),
+      player.grounded,
+      player.landKick,
+      readySpell,
+      charge,
+      drawingCut,
+      zenithCharge,
+    );
     magicHand.update(handFrame, st.pose, charge, player.firstPerson && handMode, camera, dt);
-    if (magicHand.visible() && charge > 0.5) {
+    if (magicHand.visible() && charge > 0.45) {
       const tip = magicHand.tipWorld(8);
       fx.glow.spawn({ pos: tip, vel: randomInSphere(new THREE.Vector3(), 0.4), life: 0.3, size: 0.04, sizeEnd: 0, colour: sparkle, drag: 2 });
     }
+    const cue = zenithCharge > 0.02
+      ? 'Zenith · Release to Hurl Sun'
+      : drawingCut
+        ? 'Cleave · Time-Slow Aim'
+        : handMode && handFrame && st.readySpell
+          ? CUE_LABEL[st.readySpell]
+          : null;
+    hud.setPoseFeedback(readySpell, zenithCharge > 0.02 ? zenithCharge : drawingCut ? 1 : 0, cue);
     overlay.otherHand = tracker.otherHandVisible;
-    if (handMode && showCam) overlay.draw(handFrame, st, performance.now(), tracker.other, steer.mode);
+    if (handMode && showCam) overlay.draw(handFrame, st, tMs, tracker.other, steer.mode);
     hud.update(now);
 
     fx.glow.setViewportHeight(renderer.domElement.height);

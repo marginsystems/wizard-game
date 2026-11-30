@@ -19,6 +19,7 @@ const MAX_DYNAMIC = 220;
 
 export interface Chunk {
   id: number;
+  name?: string;
   /** Geometry in the object's local frame (centred on its bounds). */
   parts: Part[];
   object: THREE.Group;
@@ -40,6 +41,10 @@ export interface Chunk {
   lastSpeed: number;
   alive: boolean;
   slipUntil: number;
+  /** Brief hover-suspension after a Cleave cut before sliding & tumbling down. */
+  hangUntil: number;
+  hangVel?: THREE.Vector3;
+  hangAngvel?: THREE.Vector3;
 }
 
 export interface Blueprint {
@@ -51,6 +56,7 @@ export interface Blueprint {
 }
 
 export interface SpawnOptions {
+  name?: string;
   fixed?: boolean;
   stuff: Stuff;
   colour: THREE.Color;
@@ -61,6 +67,8 @@ export interface SpawnOptions {
   life?: number;
   /** Seconds of near-zero friction, so a cut-off top slides off its stump. */
   slip?: number;
+  /** Seconds to hover dramatically before applying vel/gravity. */
+  hang?: number;
 }
 
 const up = new THREE.Vector3(0, 1, 0);
@@ -86,14 +94,19 @@ export class Chunks {
 
   addBuildings(blueprints: Blueprint[]): void {
     this.blueprints.push(...blueprints);
-    for (const b of blueprints) this.spawn(b.parts, new THREE.Matrix4(), { fixed: true, stuff: b.stuff, colour: b.colour, owner: 'building' });
+    for (const b of blueprints) this.spawn(b.parts, new THREE.Matrix4(), { name: b.name, fixed: true, stuff: b.stuff, colour: b.colour, owner: 'building' });
+  }
+
+  /** True if the named original building chunk is still standing intact. */
+  hasIntact(name: string): boolean {
+    return this.list.some((c) => c.alive && c.fixed && c.name === name);
   }
 
   /** Put every building back and clear their rubble. */
   rebuild(): void {
     for (const c of [...this.list]) this.retire(c);
     for (const b of this.blueprints) {
-      const c = this.spawn(b.parts, new THREE.Matrix4(), { fixed: true, stuff: b.stuff, colour: b.colour, owner: 'building' });
+      const c = this.spawn(b.parts, new THREE.Matrix4(), { name: b.name, fixed: true, stuff: b.stuff, colour: b.colour, owner: 'building' });
       c.object.scale.setScalar(0.001);
       c.fading = -2; // grows back in update()
     }
@@ -138,15 +151,25 @@ export class Chunks {
       .setDensity(DENSITY[o.stuff]).setFriction(o.slip ? 0.15 : 0.9).setRestitution(0.03);
     this.physics.world.createCollider(col, rb);
     if (!o.fixed) {
-      if (o.vel) rb.setLinvel({ x: o.vel.x, y: o.vel.y, z: o.vel.z }, true);
-      if (o.angvel) rb.setAngvel({ x: o.angvel.x, y: o.angvel.y, z: o.angvel.z }, true);
+      if (o.hang && o.hang > 0) {
+        // Dramatic Cleave suspension: tiny lift off the cut seam, zero gravity until hangUntil!
+        rb.setGravityScale(0.02, true);
+        rb.setLinvel({ x: (o.vel?.x ?? 0) * 0.08, y: 0.42, z: (o.vel?.z ?? 0) * 0.08 }, true);
+        rb.setAngvel({ x: (o.angvel?.x ?? 0) * 0.1, y: (o.angvel?.y ?? 0) * 0.1, z: (o.angvel?.z ?? 0) * 0.1 }, true);
+      } else {
+        if (o.vel) rb.setLinvel({ x: o.vel.x, y: o.vel.y, z: o.vel.z }, true);
+        if (o.angvel) rb.setAngvel({ x: o.angvel.x, y: o.angvel.y, z: o.angvel.z }, true);
+      }
     }
     const body = this.physics.register({ body: rb, object, kind: 'chunk', ref: null });
-    const life = o.fixed ? Infinity : o.life ?? (extent > 4 ? 10 + Math.random() * 4 : extent > 1.5 ? 6 + Math.random() * 3 : 3 + Math.random() * 2.5);
+    const life = o.fixed ? Infinity : o.life ?? (extent > 4 ? 12 + Math.random() * 4 : extent > 1.5 ? 7 + Math.random() * 3 : 3.5 + Math.random() * 2.5);
     const chunk: Chunk = {
-      id: nextId++, parts: own, object, body, fixed: !!o.fixed, stuff: o.stuff, colour: o.colour, radius, extent,
+      id: nextId++, name: o.name, parts: own, object, body, fixed: !!o.fixed, stuff: o.stuff, colour: o.colour, radius, extent,
       born: this.time, dieAt: this.time + life, fading: -1, gen: o.gen ?? 0, owner: o.owner, lastSpeed: o.vel?.length() ?? 0, alive: true,
       slipUntil: o.slip ? this.time + o.slip : 0,
+      hangUntil: !o.fixed && o.hang ? this.time + o.hang : 0,
+      hangVel: !o.fixed && o.hang ? o.vel?.clone() : undefined,
+      hangAngvel: !o.fixed && o.hang ? o.angvel?.clone() : undefined,
     };
     body.ref = chunk;
     this.list.push(chunk);
@@ -173,6 +196,7 @@ export class Chunks {
   }
 
   centre(c: Chunk): THREE.Vector3 {
+    if (!c.alive) return c.object.position.clone();
     const t = c.body.body.translation();
     return new THREE.Vector3(t.x, t.y, t.z);
   }
@@ -281,14 +305,53 @@ export class Chunks {
           .add(new THREE.Vector3((Math.random() - 0.5) * 1.6, (Math.random() - 0.5) * 1.6, (Math.random() - 0.5) * 1.6).multiplyScalar(k));
       }
       void vol;
-      out.push(this.spawn(parts, frame, { fixed, stuff: c.stuff, colour: c.colour, owner: c.owner, gen: c.gen + 1, vel, angvel, slip: c.fixed && !fixed ? 0.9 : 0 }));
+      const shouldHang = c.fixed && !fixed && size > 1.8;
+      out.push(this.spawn(parts, frame, {
+        fixed, stuff: c.stuff, colour: c.colour, owner: c.owner, gen: c.gen + 1, vel, angvel,
+        slip: c.fixed && !fixed ? 1.15 : 0,
+        hang: shouldHang ? 0.18 : 0,
+      }));
     }
-    // Sparks and dust along the cut, where it meets the mesh.
+    // Sparks and dust along the ENTIRE cut seam (not just a single center point).
     const at = plane.projectPoint(centreOfMass, new THREE.Vector3());
-    this.fx.sparks(at, new THREE.Color(1.2, 2.2, 3.6), 30, 10, 0.35);
-    this.fx.dust(at, Math.min(4, c.extent * 0.25), 10, this.dustColour(c));
-    this.crack(c.stuff, 0.9, at);
+    const alongAxis = swipe ? swipe.clone().normalize() : new THREE.Vector3(1, 0, 0);
+    const span = Math.min(6, c.extent * 0.45);
+    for (let s = -2; s <= 2; s++) {
+      const pt = at.clone().addScaledVector(alongAxis, (s / 2) * span);
+      this.fx.sparks(pt, new THREE.Color(1.0, 2.3, 4.0), 10, 11, 0.36);
+      if (s % 2 === 0) this.fx.dust(pt, Math.min(3.2, c.extent * 0.2), 6, this.dustColour(c));
+    }
+    this.crack(c.stuff, 1.0, at);
+    if (c.fixed) this.dropUnsupportedAbove(centreOfMass, Math.max(4.4, c.radius * 1.4), dv);
     return out;
+  }
+
+  /**
+   * Any fixed elevated chunk (like stone ruin lintels resting on columns) loses
+   * its support when the chunk beneath it is cut or blasted away!
+   */
+  private dropUnsupportedAbove(at: THREE.Vector3, reach: number, impulse: THREE.Vector3): void {
+    const victims: Chunk[] = [];
+    for (const ch of this.list) {
+      if (!ch.alive || !ch.fixed) continue;
+      const p = this.centre(ch);
+      if (p.y < at.y + 0.5) continue;
+      if (Math.hypot(p.x - at.x, p.z - at.z) > reach + ch.radius * 0.6) continue;
+      const frame = this.frameOf(ch);
+      if (this.grounded(ch.parts, frame)) continue;
+      victims.push(ch);
+    }
+    for (const ch of victims) {
+      const frame = this.frameOf(ch);
+      const p = this.centre(ch);
+      const parts = ch.parts.map((pt) => ({ geometry: pt.geometry.clone(), material: pt.material }));
+      const stuff = ch.stuff, colour = ch.colour, owner = ch.owner, gen = ch.gen;
+      this.retire(ch);
+      const tilt = new THREE.Vector3((Math.random() - 0.5) * 1.6, (Math.random() - 0.5) * 0.8, (Math.random() - 0.5) * 1.6);
+      const vel = impulse.clone().multiplyScalar(0.25).add(new THREE.Vector3((Math.random() - 0.5) * 1.4, -0.4, (Math.random() - 0.5) * 1.4));
+      this.spawn(parts, frame, { fixed: false, stuff, colour, owner, gen: gen + 1, vel, angvel: tilt, hang: 0.22 });
+      this.fx.dust(p, 2.2, 8, this.dustColour(ch));
+    }
   }
 
   /** Break a chunk into `count` pieces that burst away from `from`. */
@@ -364,6 +427,7 @@ export class Chunks {
     this.fx.chips(at, c.colour, 40, 8 + burst * 0.4);
     this.fx.dust(at, Math.min(6, half.length()), 24, this.dustColour(c));
     this.crack(c.stuff, 1, at);
+    if (c.fixed) this.dropUnsupportedAbove(at, Math.max(4.5, half.length() * 1.5), dv);
     return out;
   }
 
@@ -436,6 +500,15 @@ export class Chunks {
       }
       if (c.fixed) continue;
       const rb = c.body.body;
+      if (c.hangUntil && this.time >= c.hangUntil) {
+        c.hangUntil = 0;
+        rb.setGravityScale(1, true);
+        rb.wakeUp();
+        if (c.hangVel) rb.setLinvel({ x: c.hangVel.x, y: c.hangVel.y, z: c.hangVel.z }, true);
+        if (c.hangAngvel) rb.setAngvel({ x: c.hangAngvel.x, y: c.hangAngvel.y, z: c.hangAngvel.z }, true);
+        c.hangVel = undefined;
+        c.hangAngvel = undefined;
+      }
       if (c.slipUntil && this.time > c.slipUntil) {
         c.slipUntil = 0;
         for (let k = 0; k < rb.numColliders(); k++) rb.collider(k).setFriction(0.85);

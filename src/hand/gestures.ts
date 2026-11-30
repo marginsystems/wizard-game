@@ -3,26 +3,25 @@ import type { HandFrame } from './tracker.ts';
 /**
  * Turns hand landmarks into spells.
  *
- * The pose (open, fist, point, pinch) is read from MediaPipe's metric world
- * landmarks, so it does not care how far the hand is from the camera. Motion
- * is read in image space and measured in palm lengths per second, so a swipe
- * counts the same near or far from the camera.
+ * The pose (open, fist, point, pinch, peace) is read from MediaPipe's filtered
+ * metric world landmarks using both finger-straightness angles and palm-relative
+ * distances, so it works reliably at any distance or hand orientation.
  *
- *   pinch, drag, let go            -> Cleave (along the drawn line)
- *   open hand, fast swipe          -> Cleave (along the swipe)
- *   pointing finger, quick flick   -> Fireball
- *   open palm pushed at the camera -> Force Push (the palm grows quickly)
+ *   pinch, drag, let go            -> Cleave (time slows while drawing!)
+ *   point finger + flick           -> Fireball
+ *   open palm pushed at camera     -> Force Push
  *   fist slammed downward          -> Meteor
+ *   peace sign (V) held & released -> Zenith (levitate & hurl a blazing sun!)
  */
 
-export type Pose = 'open' | 'fist' | 'point' | 'pinch' | 'other';
-export type SpellKind = 'cleave' | 'fireball' | 'push' | 'meteor';
+export type Pose = 'open' | 'fist' | 'point' | 'pinch' | 'peace' | 'other';
+export type SpellKind = 'cleave' | 'fireball' | 'push' | 'meteor' | 'zenith';
 
 export interface GestureEvent {
   spell: SpellKind;
   /** Screen direction of the motion (x right, y down), unit length. */
   dir: { x: number; y: number };
-  /** 0..1, how far past the threshold the motion was. */
+  /** 0..1, how far past the threshold the motion was (or charge for Zenith). */
   power: number;
   /** Where the palm was when it fired, mirrored image coords (0..1, y down). */
   at: { x: number; y: number };
@@ -33,6 +32,10 @@ export interface GestureEvent {
 export interface GestureState {
   pose: Pose;
   heldPose: Pose;
+  /** Which spell the player's current hand pose is priming (for HUD & staff feedback). */
+  readySpell: SpellKind | null;
+  /** 0..1 charge while holding Peace sign for Zenith (or building a cut/flick). */
+  zenithCharge: number;
   /** Palm lengths per second. */
   speed: number;
   /** Relative palm growth per second (toward the camera is positive). */
@@ -45,22 +48,35 @@ export interface GestureState {
 }
 
 /** Shortest drawn cut that counts, in image heights. */
-const DRAW_MIN = 0.07;
+const DRAW_MIN = 0.06;
+/** Seconds of holding Peace sign to reach full Zenith solar charge. */
+const ZENITH_CHARGE_SEC = 1.45;
+/** Minimum charge required before releasing Peace sign launches Zenith. */
+const ZENITH_MIN_RELEASE = 0.25;
 
 export const THRESHOLDS = {
-  cleaveSpeed: 7.5,
-  flickSpeed: 5.5,
-  slamSpeed: 6,
-  pushGrowth: 2.2,
-  rearmSpeed: 3,
-  cooldownMs: 380,
-  windowMs: 100,
+  cleaveSpeed: 9.2,
+  flickSpeed: 4.5,
+  slamSpeed: 5.2,
+  pushGrowth: 1.85,
+  rearmSpeed: 2.8,
+  cooldownMs: 340,
+  windowMs: 105,
 };
 
 interface Sample { t: number; x: number; y: number; s: number; pose: Pose }
 
 type P3 = { x: number; y: number; z: number };
 const d3 = (a: P3, b: P3): number => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+
+/** Cosine of the bend angle at joint b between a->b and b->c (1 = perfectly straight, -1 = folded back). */
+function straightness(a: P3, b: P3, c: P3): number {
+  const ax = b.x - a.x, ay = b.y - a.y, az = b.z - a.z;
+  const bx = c.x - b.x, by = c.y - b.y, bz = c.z - b.z;
+  const la = Math.hypot(ax, ay, az), lb = Math.hypot(bx, by, bz);
+  if (la < 1e-5 || lb < 1e-5) return 0;
+  return (ax * bx + ay * by + az * bz) / (la * lb);
+}
 
 /**
  * Thumb tip to index tip, in palm lengths (metric world landmarks, so the
@@ -70,7 +86,7 @@ export function pinchRatio(w: P3[]): number {
   const palm = Math.max(0.02, d3(w[0]!, w[9]!));
   // In a fist the thumb tip rests near the curled index tip too; a pinch only
   // counts when the index reaches out from the palm.
-  if (d3(w[0]!, w[8]!) < palm * 1.0) return 9;
+  if (d3(w[0]!, w[8]!) < palm * 0.98) return 9;
   return d3(w[4]!, w[8]!) / palm;
 }
 
@@ -88,33 +104,73 @@ export class PinchDetector {
   }
   reset(): void { this.down = false; this.streak = 0; }
 }
-const PINCH_ON = 0.32;
-const PINCH_OFF = 0.5;
+const PINCH_ON = 0.34;
+const PINCH_OFF = 0.52;
 
 /** Midpoint of thumb and index tips in image space: where a pinch draws. */
 export function pinchPoint(im: P3[]): { x: number; y: number } {
   return { x: (im[4]!.x + im[8]!.x) / 2, y: (im[4]!.y + im[8]!.y) / 2 };
 }
 
-export function classifyPose(w: P3[]): Pose {
+/** Robust finger extension check combining wrist reach and PIP/DIP straightness. */
+function isExtended(w: P3[], mcp: number, pip: number, dip: number, tip: number): boolean {
   const wrist = w[0]!;
-  const ext = (tip: number, pip: number): boolean => d3(wrist, w[tip]!) > d3(wrist, w[pip]!) * 1.15;
-  const index = ext(8, 6), middle = ext(12, 10), ring = ext(16, 14), pinky = ext(20, 18);
+  const reach = d3(wrist, w[tip]!) / Math.max(1e-4, d3(wrist, w[pip]!));
+  const bend1 = straightness(w[mcp]!, w[pip]!, w[dip]!);
+  const bend2 = straightness(w[pip]!, w[dip]!, w[tip]!);
+  return reach > 1.12 && (bend1 > 0.35 || bend2 > 0.45);
+}
+
+function isCurled(w: P3[], mcp: number, pip: number, dip: number, tip: number): boolean {
+  const wrist = w[0]!;
+  const reach = d3(wrist, w[tip]!) / Math.max(1e-4, d3(wrist, w[pip]!));
+  const bend1 = straightness(w[mcp]!, w[pip]!, w[dip]!);
+  return reach < 1.06 || bend1 < 0.12;
+}
+
+export function classifyPose(w: P3[]): Pose {
+  const index = isExtended(w, 5, 6, 7, 8);
+  const middle = isExtended(w, 9, 10, 11, 12);
+  const ring = isExtended(w, 13, 14, 15, 16);
+  const pinky = isExtended(w, 17, 18, 19, 20);
   const count = +index + +middle + +ring + +pinky;
-  const pinch = d3(w[4]!, w[8]!) < 0.03;
-  if (pinch && middle && ring) return 'pinch';
+  const ringCurled = isCurled(w, 13, 14, 15, 16);
+  const pinkyCurled = isCurled(w, 17, 18, 19, 20);
+
+  if (pinchRatio(w) < PINCH_ON && (middle || ring)) return 'pinch';
   if (count >= 4) return 'open';
   if (count === 0) return 'fist';
-  if (index && !middle && !ring && !pinky) return 'point';
-  if (count === 1 && index) return 'point';
+  if (index && middle && ringCurled && pinkyCurled) return 'peace';
+  if (index && !middle && ringCurled && pinkyCurled) return 'point';
   return 'other';
 }
 
+function spellForPose(pose: Pose, drawing: boolean): SpellKind | null {
+  if (drawing || pose === 'pinch') return 'cleave';
+  if (pose === 'point') return 'fireball';
+  if (pose === 'open') return 'push';
+  if (pose === 'fist') return 'meteor';
+  if (pose === 'peace') return 'zenith';
+  return null;
+}
+
 export class GestureRecognizer {
-  state: GestureState = { pose: 'other', heldPose: 'other', speed: 0, growth: 0, palm: { x: 0.5, y: 0.5 }, armed: true, draw: null };
+  state: GestureState = {
+    pose: 'other',
+    heldPose: 'other',
+    readySpell: null,
+    zenithCharge: 0,
+    speed: 0,
+    growth: 0,
+    palm: { x: 0.5, y: 0.5 },
+    armed: true,
+    draw: null,
+  };
   private pinch = new PinchDetector();
   private history: Sample[] = [];
   private cooldownUntil = 0;
+  private lastT = -1;
+  private zenithGrace = 0;
   /** Image aspect (width / height) so x and y distances compare fairly. */
   aspect = 4 / 3;
 
@@ -124,6 +180,10 @@ export class GestureRecognizer {
     this.state.speed = 0;
     this.state.growth = 0;
     this.state.draw = null;
+    this.state.readySpell = null;
+    this.state.zenithCharge = 0;
+    this.zenithGrace = 0;
+    this.lastT = -1;
     this.pinch.reset();
   }
 
@@ -135,6 +195,9 @@ export class GestureRecognizer {
     px /= idx.length; py /= idx.length;
     const s = Math.hypot((im[0]!.x - im[9]!.x) * this.aspect, im[0]!.y - im[9]!.y);
     const pose = classifyPose(f.world);
+    const frameDt = this.lastT > 0 ? Math.min(0.15, Math.max(0, (f.t - this.lastT) / 1000)) : 0;
+    this.lastT = f.t;
+
     this.history.push({ t: f.t, x: px * this.aspect, y: py, s, pose });
     while (this.history.length > 2 && this.history[0]!.t < f.t - 600) this.history.shift();
 
@@ -157,18 +220,19 @@ export class GestureRecognizer {
 
     // The pose held while the hand was calm is the one that counts: fast
     // motion blurs the landmarks and makes the live pose unreliable.
-    if (speed < THRESHOLDS.rearmSpeed && growth < 1) {
+    if (speed < THRESHOLDS.rearmSpeed && growth < 0.9) {
       const recent = this.history.slice(-5).map((h) => h.pose);
       st.heldPose = mode(recent);
       if (!st.armed && f.t > this.cooldownUntil) st.armed = true;
     }
-    // Pinch to draw the cut, drag, let go to cut along the line. Slow and
-    // deliberate, so it does not depend on catching a fast swipe.
+
+    // ---- 1. Pinch-drawn Cleave (enters precision time-slow while held!) ----
     const pinched = this.pinch.update(f.world);
     const pp = pinchPoint(im);
-    if (pinched) {
+    if (pinched && st.zenithCharge < 0.1) {
       if (!st.draw) st.draw = { from: pp, to: pp };
       else st.draw.to = pp;
+      st.readySpell = 'cleave';
       return null;
     }
     if (st.draw) {
@@ -176,13 +240,47 @@ export class GestureRecognizer {
       st.draw = null;
       const lx = (to.x - from.x) * this.aspect, ly = to.y - from.y;
       const len = Math.hypot(lx, ly);
+      st.readySpell = spellForPose(st.heldPose, false);
       if (len > DRAW_MIN && f.t > this.cooldownUntil) {
         st.armed = false;
         this.cooldownUntil = f.t + THRESHOLDS.cooldownMs;
-        return { spell: 'cleave', dir: { x: lx / len, y: ly / len }, power: Math.min(1, 0.35 + len * 1.6), at: from, to };
+        return { spell: 'cleave', dir: { x: lx / len, y: ly / len }, power: Math.min(1, 0.4 + len * 1.7), at: from, to };
       }
       return null;
     }
+
+    // ---- 2. Peace Sign -> Zenith Solar Ultimate (hold to charge, release to hurl!) ----
+    const isPeace = pose === 'peace' || (st.zenithCharge > 0.08 && st.heldPose === 'peace' && this.zenithGrace > 0);
+    if (pose === 'peace' && f.t > this.cooldownUntil) {
+      this.zenithGrace = 0.16;
+      st.zenithCharge = Math.min(1, st.zenithCharge + frameDt / ZENITH_CHARGE_SEC);
+      st.readySpell = 'zenith';
+      if (st.zenithCharge >= 1) {
+        const power = 1;
+        st.zenithCharge = 0;
+        this.zenithGrace = 0;
+        st.armed = false;
+        this.cooldownUntil = f.t + 1200;
+        return { spell: 'zenith', dir: { x: 0, y: 1 }, power, at: { x: px, y: py } };
+      }
+      return null;
+    } else if (st.zenithCharge > 0) {
+      if (isPeace) {
+        this.zenithGrace = Math.max(0, this.zenithGrace - frameDt);
+        st.readySpell = 'zenith';
+        return null;
+      }
+      const charge = st.zenithCharge;
+      st.zenithCharge = 0;
+      this.zenithGrace = 0;
+      if (charge >= ZENITH_MIN_RELEASE && f.t > this.cooldownUntil) {
+        st.armed = false;
+        this.cooldownUntil = f.t + 1000;
+        return { spell: 'zenith', dir: { x: 0, y: 1 }, power: charge, at: { x: px, y: py } };
+      }
+    }
+
+    st.readySpell = spellForPose(st.heldPose, false);
     if (!st.armed) return null;
     // Thumb and index close together: a pinch is starting or ending, and only
     // the drawn cut may fire from it (never Fireball or Meteor by accident).
@@ -192,13 +290,25 @@ export class GestureRecognizer {
     const fire = (spell: SpellKind, over: number): GestureEvent => {
       st.armed = false;
       this.cooldownUntil = f.t + THRESHOLDS.cooldownMs;
-      return { spell, dir, power: Math.min(1, Math.max(0, over)), at: { x: px, y: py } };
+      return { spell, dir, power: Math.min(1, Math.max(0.25, over)), at: { x: px, y: py } };
     };
     const held = st.heldPose;
-    if (held === 'fist' && vy > THRESHOLDS.slamSpeed && vy > Math.abs(vx) * 0.8) return fire('meteor', (vy - THRESHOLDS.slamSpeed) / 10);
-    if (held === 'open' && growth > THRESHOLDS.pushGrowth && speed < THRESHOLDS.cleaveSpeed) return fire('push', (growth - THRESHOLDS.pushGrowth) / 4);
-    if (held === 'point' && (speed > THRESHOLDS.flickSpeed || growth > THRESHOLDS.pushGrowth * 0.8)) return fire('fireball', (speed - THRESHOLDS.flickSpeed) / 10);
-    if ((held === 'open' || held === 'other') && speed > THRESHOLDS.cleaveSpeed) return fire('cleave', (speed - THRESHOLDS.cleaveSpeed) / 12);
+    // Fist slammed down -> Meteor
+    if (held === 'fist' && vy > THRESHOLDS.slamSpeed && vy > Math.abs(vx) * 0.75) {
+      return fire('meteor', (vy - THRESHOLDS.slamSpeed) / 9);
+    }
+    // Open palm pushed forward -> Force Push
+    if (held === 'open' && growth > THRESHOLDS.pushGrowth && speed < THRESHOLDS.cleaveSpeed * 0.85) {
+      return fire('push', (growth - THRESHOLDS.pushGrowth) / 3.5);
+    }
+    // Index finger point + quick flick/thrust -> Fireball
+    if (held === 'point' && (speed > THRESHOLDS.flickSpeed || growth > THRESHOLDS.pushGrowth * 0.75)) {
+      return fire('fireball', Math.max((speed - THRESHOLDS.flickSpeed) / 8, (growth - THRESHOLDS.pushGrowth * 0.75) / 3));
+    }
+    // Fast deliberate open-hand sideways slash -> quick Cleave
+    if (held === 'open' && speed > THRESHOLDS.cleaveSpeed && Math.abs(vx) > Math.abs(vy) * 0.55) {
+      return fire('cleave', (speed - THRESHOLDS.cleaveSpeed) / 10);
+    }
     return null;
   }
 }

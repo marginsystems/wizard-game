@@ -4,26 +4,37 @@ import { RAPIER, type Physics } from './physics.ts';
 import type { Input } from './input.ts';
 import { clamp, damp, Spring } from './util.ts';
 import { heightAt } from './world/terrain.ts';
+import { buildStylizedStaff } from './fp-staff.ts';
+import type { SpellKind } from './hand/gestures.ts';
 
 const SPAWN_X = 0, SPAWN_Z = 36;
 
 /**
- * The wizard: the Movement Lab hero rig with a pointed hat and a staff, a Rapier
- * kinematic capsule, and a camera that springs between third and first person.
+ * The wizard: the Movement Lab hero rig with a pointed hat and a curved staff,
+ * a Rapier kinematic capsule, full jump/cast/levitation animations, and a camera
+ * that springs between third and first person.
  */
 
 const HALF_HEIGHT = 0.55;
 const RADIUS = 0.33;
-const WALK = 4.6;
-const RUN = 8.4;
-const JUMP = 9.2;
+const WALK = 4.8;
+const RUN = 8.8;
+const JUMP = 9.4;
 const GRAVITY = 26;
 const HEIGHT = 1.8;
 
 const UPPER = /spine00[23]|neck|head|shoulder|upper_arm|forearm|hand|f_|thumb/i;
 
 type Loco = 'idle' | 'walk' | 'jog' | 'sprint' | 'air';
-export type CastAnim = 'cleave' | 'fireball' | 'push' | 'meteor';
+export type CastAnim = SpellKind;
+
+const SPELL_HEX: Record<SpellKind, number> = {
+  cleave: 0x6ce0ff,
+  fireball: 0xff7b2e,
+  push: 0xc295ff,
+  meteor: 0xffb838,
+  zenith: 0xffe44d,
+};
 
 interface LocoPair { lower: THREE.AnimationAction; upper: THREE.AnimationAction; weight: number }
 
@@ -47,13 +58,21 @@ export class Player {
   private loco = new Map<Loco, LocoPair>();
   private castAction: THREE.AnimationAction | null = null;
   private castActions = new Map<CastAnim, THREE.AnimationAction>();
+  private chargeAction: THREE.AnimationAction | null = null;
+  private landAction: THREE.AnimationAction | null = null;
   private castWeight = 0;
+  private chargeWeight = 0;
   private castUntil = 0;
   private time = 0;
   private facing = Math.PI;
   private staffTip = new THREE.Object3D();
   private crystal!: THREE.Mesh;
   private crystalMat!: THREE.MeshStandardMaterial;
+  private staffHalo!: THREE.Mesh;
+  private staffHaloMat!: THREE.MeshBasicMaterial;
+  private staffGlowCol = new THREE.Color(0x6ce0ff);
+  private levitateRing!: THREE.Mesh;
+  private levitateRingMat!: THREE.MeshBasicMaterial;
   private body!: RAPIER.RigidBody;
   collider!: RAPIER.Collider;
   private controller!: RAPIER.KinematicCharacterController;
@@ -62,7 +81,12 @@ export class Player {
   private lastCameraSubject = this.position.clone();
   private travelLens = 0;
   private reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-  private landKick = 0;
+  landKick = 0;
+  /** True while rising/hovering to charge Zenith. */
+  levitating = false;
+  private levitateHeight = 0;
+  private featherFallUntil = 0;
+  private chargingZenith = false;
   private headBone: THREE.Object3D | null = null;
   private wasGrounded = true;
 
@@ -110,13 +134,31 @@ export class Player {
       for (const a of [lower, upper]) { a.play(); a.setEffectiveWeight(k === 'idle' ? 1 : 0); }
       this.loco.set(k, { lower, upper, weight: k === 'idle' ? 1 : 0 });
     }
-    const castClips: Record<CastAnim, string> = { cleave: 'Sword_Attack', fireball: 'Spell_Simple_Shoot', push: 'Spell_Simple_Shoot', meteor: 'Punch_Cross' };
+    const castClips: Record<CastAnim, string> = {
+      cleave: 'Sword_Attack',
+      fireball: 'Spell_Simple_Shoot',
+      push: 'Push_Loop',
+      meteor: 'Punch_Cross',
+      zenith: 'Spell_Simple_Shoot',
+    };
     for (const [k, name] of Object.entries(castClips) as [CastAnim, string][]) {
       const [, up] = split(clip(name));
       const a = this.mixer.clipAction(up);
       a.setLoop(THREE.LoopOnce, 1);
       a.clampWhenFinished = true;
       this.castActions.set(k, a);
+    }
+    {
+      const [, up] = split(clip('Spell_Simple_Idle_Loop'));
+      this.chargeAction = this.mixer.clipAction(up);
+      this.chargeAction.play();
+      this.chargeAction.setEffectiveWeight(0);
+    }
+    {
+      const [lo] = split(clip('Jump_Land'));
+      this.landAction = this.mixer.clipAction(lo);
+      this.landAction.setLoop(THREE.LoopOnce, 1);
+      this.landAction.clampWhenFinished = false;
     }
 
     this.dressUp();
@@ -159,30 +201,36 @@ export class Player {
       hat.rotation.x = -0.12;
       head.add(hat);
     }
-    // Staff in the right hand.
+    // Stylized gnarled wizard staff in the right hand.
     const hand = this.bone(/DEF-hand\.?R$/) ?? this.bone(/hand.*R/);
     if (hand) {
       hand.getWorldScale(ws);
-      const staff = new THREE.Group();
-      const wood = new THREE.MeshStandardMaterial({ color: new THREE.Color().setRGB(0.36, 0.22, 0.12, THREE.SRGBColorSpace), roughness: 0.8 });
-      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.03, 1.55, 10), wood);
-      shaft.position.y = 0.25;
-      const claw = new THREE.Mesh(new THREE.TorusGeometry(0.06, 0.014, 8, 16, Math.PI * 1.5), wood);
-      claw.position.y = 1.04;
-      claw.rotation.z = Math.PI * 0.75;
-      this.crystalMat = new THREE.MeshStandardMaterial({ color: 0x9fe4ff, emissive: 0x5ecbff, emissiveIntensity: 3, roughness: 0.2, metalness: 0.1 });
-      this.crystal = new THREE.Mesh(new THREE.OctahedronGeometry(0.055, 0), this.crystalMat);
-      this.crystal.position.y = 1.08;
-      this.crystal.scale.y = 1.5;
-      this.staffTip.position.y = 1.08;
-      staff.add(shaft, claw, this.crystal, this.staffTip);
-      staff.traverse((o) => { if (o instanceof THREE.Mesh) o.castShadow = true; });
-      staff.scale.setScalar(1 / ws.x);
+      const built = buildStylizedStaff();
+      this.crystal = built.crystal;
+      this.crystalMat = built.crystalMat;
+      this.staffHalo = built.halo;
+      this.staffHaloMat = built.haloMat;
+      this.staffTip = built.tip;
+      const staff = built.group;
+      staff.scale.setScalar(1.02 / ws.x);
       // The hand bone's +y runs along the fingers; the staff points the other way, crystal up.
       staff.rotation.x = Math.PI;
-      staff.position.set(0, 0.07 / ws.x, 0.02 / ws.x);
+      staff.position.set(0, 0.08 / ws.x, 0.02 / ws.x);
       hand.add(staff);
     }
+    // Glowing golden levitation ring beneath the wizard's feet when casting Zenith.
+    this.levitateRingMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(3.2, 2.2, 0.45),
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.levitateRing = new THREE.Mesh(new THREE.RingGeometry(0.65, 1.05, 32), this.levitateRingMat);
+    this.levitateRing.rotation.x = -Math.PI / 2;
+    this.levitateRing.position.y = 0.08;
+    this.root.add(this.levitateRing);
   }
 
   private createBody(): void {
@@ -207,13 +255,43 @@ export class Player {
     if (!a) return;
     if (this.castAction && this.castAction !== a) this.castAction.stop();
     a.reset();
-    a.timeScale = kind === 'cleave' ? 1.6 : 1.3;
+    a.timeScale = kind === 'cleave' ? 1.65 : kind === 'push' ? 1.5 : 1.3;
     a.setEffectiveWeight(1);
     a.play();
     this.castAction = a;
-    this.castUntil = this.time + a.getClip().duration / a.timeScale * 0.8;
-    this.facing = this.yaw;
-    this.crystalMat.emissiveIntensity = 14;
+    this.castUntil = this.time + a.getClip().duration / a.timeScale * 0.78;
+    this.facing = this.yaw + Math.PI;
+    this.staffGlowCol.setHex(SPELL_HEX[kind]);
+    this.crystalMat.emissiveIntensity = 15;
+    if (kind === 'zenith') {
+      this.levitating = false;
+      this.chargingZenith = false;
+      this.featherFallUntil = this.time + 2.8;
+    }
+  }
+
+  /** Levitate smoothly skyward while charging Zenith (0..1); release triggers cushioned feather-fall. */
+  setZenithCharge(charge: number): void {
+    const active = charge > 0.02;
+    if (active && !this.levitating) {
+      this.levitateHeight = Math.max(this.position.y, heightAt(this.position.x, this.position.z) + 1.5);
+    } else if (!active && this.levitating) {
+      this.featherFallUntil = Math.max(this.featherFallUntil, this.time + 2.6);
+    }
+    this.levitating = active;
+    this.chargingZenith = active;
+    if (active) {
+      this.levitateHeight = heightAt(this.position.x, this.position.z) + 3.2 + charge * 13.5;
+      this.staffGlowCol.setHex(SPELL_HEX.zenith);
+    }
+  }
+
+  setStaffSpell(spell: SpellKind | null): void {
+    if (spell) this.staffGlowCol.setHex(SPELL_HEX[spell]);
+  }
+
+  horizSpeed(): number {
+    return Math.hypot(this.velocity.x, this.velocity.z);
   }
 
   /** World position spells come from in third person. */
@@ -250,14 +328,21 @@ export class Player {
     if (!moving) wish.set(0, 0, 0);
     else if (wish.lengthSq() > 1) wish.normalize();
     const run = input?.keys.has('ShiftLeft') || input?.keys.has('ShiftRight');
-    const speed = run ? RUN : WALK;
-    const accel = this.grounded ? 14 : 3;
+    const speed = this.levitating ? WALK * 1.15 : run ? RUN : WALK;
+    const accel = this.grounded ? 14 : this.levitating ? 6 : 3.5;
     this.velocity.x = damp(this.velocity.x, wish.x * speed, accel, dt);
     this.velocity.z = damp(this.velocity.z, wish.z * speed, accel, dt);
-    if (this.grounded) {
+    if (this.levitating) {
+      const targetY = this.levitateHeight + Math.sin(this.time * 3.2) * 0.25;
+      this.velocity.y = damp(this.velocity.y, (targetY - this.position.y) * 3.8, 6, dt);
+      this.grounded = false;
+    } else if (this.grounded) {
       this.velocity.y = -2;
       if (input?.wasPressed('Space')) { this.velocity.y = JUMP; this.grounded = false; }
-    } else this.velocity.y -= GRAVITY * dt;
+    } else {
+      const g = this.time < this.featherFallUntil ? GRAVITY * 0.34 : GRAVITY;
+      this.velocity.y = Math.max(this.time < this.featherFallUntil ? -7.5 : -45, this.velocity.y - g * dt);
+    }
 
     const desired = this.velocity.clone().multiplyScalar(dt);
     this.controller.computeColliderMovement(this.collider, desired, RAPIER.QueryFilterFlags.EXCLUDE_SENSORS);
@@ -265,14 +350,17 @@ export class Player {
     this.position.x += m.x; this.position.y += m.y; this.position.z += m.z;
     if (this.position.y < heightAt(this.position.x, this.position.z) - 20) this.position.set(SPAWN_X, heightAt(SPAWN_X, SPAWN_Z) + 2, SPAWN_Z);
     this.body.setNextKinematicTranslation(this.position);
-    this.grounded = this.controller.computedGrounded();
-    if (this.grounded && !this.wasGrounded) this.landKick = 1;
+    this.grounded = !this.levitating && this.controller.computedGrounded();
+    if (this.grounded && !this.wasGrounded) {
+      this.landKick = 1;
+      if (this.landAction) { this.landAction.reset().setEffectiveWeight(0.65).play(); }
+    }
     this.wasGrounded = this.grounded;
     if (this.grounded && this.velocity.y > 0) this.velocity.y = 0;
 
-    // Face where we move, or where we aim while casting / in first person.
+    // Face where we move, or where we aim while casting / charging / in first person.
     const casting = this.time < this.castUntil;
-    if (casting || this.firstPerson) this.facing = this.yaw + Math.PI;
+    if (casting || this.chargingZenith || this.firstPerson) this.facing = this.yaw + Math.PI;
     else if (moving) this.facing = Math.atan2(wish.x, wish.z);
     const cur = this.root.rotation.y;
     let delta = this.facing - cur;
@@ -281,8 +369,22 @@ export class Player {
     this.root.position.copy(this.feet());
 
     this.animate(dt, moving, !!run, casting);
-    this.crystalMat.emissiveIntensity = damp(this.crystalMat.emissiveIntensity, 3 + Math.sin(this.time * 3) * 0.8, 5, dt);
-    this.crystal.rotation.y += dt * 1.8;
+    this.crystalMat.color.lerp(this.staffGlowCol, 1 - Math.exp(-8 * dt));
+    this.crystalMat.emissive.lerp(this.staffGlowCol, 1 - Math.exp(-8 * dt));
+    this.crystalMat.emissiveIntensity = damp(this.crystalMat.emissiveIntensity, (this.chargingZenith ? 10 : 3.2) + Math.sin(this.time * 3.4) * 0.8, 5, dt);
+    this.crystal.rotation.y += dt * (this.chargingZenith ? 9 : 2.2);
+    if (this.staffHalo) {
+      this.staffHalo.rotation.z += dt * (this.chargingZenith ? 7 : 1.8);
+      this.staffHalo.rotation.x = Math.PI * 0.35 + Math.sin(this.time * 2) * 0.25;
+      this.staffHaloMat.color.copy(this.crystalMat.emissive).multiplyScalar(2.6);
+    }
+    if (this.levitateRing) {
+      const ringAlpha = damp(this.levitateRingMat.opacity, this.levitating ? 0.88 : this.time < this.featherFallUntil && !this.grounded ? 0.35 : 0, 7, dt);
+      this.levitateRingMat.opacity = ringAlpha;
+      this.levitateRing.visible = ringAlpha > 0.02;
+      this.levitateRing.rotation.z += dt * 2.4;
+      this.levitateRing.scale.setScalar(1 + Math.sin(this.time * 6) * 0.08);
+    }
   }
 
   private animate(dt: number, moving: boolean, run: boolean, casting: boolean): void {
@@ -294,12 +396,15 @@ export class Player {
     else if (hs > 3.2) target.jog = 1;
     else target.walk = 1;
     this.castWeight = damp(this.castWeight, casting ? 1 : 0, casting ? 22 : 7, dt);
+    this.chargeWeight = damp(this.chargeWeight, this.chargingZenith && !casting ? 1 : 0, 10, dt);
+    const upperOverride = Math.min(1, this.castWeight + this.chargeWeight);
     for (const [k, pair] of this.loco) {
       pair.weight = damp(pair.weight, target[k], 10, dt);
       pair.lower.setEffectiveWeight(pair.weight);
-      pair.upper.setEffectiveWeight(pair.weight * (1 - this.castWeight));
+      pair.upper.setEffectiveWeight(pair.weight * (1 - upperOverride));
     }
     if (this.castAction) this.castAction.setEffectiveWeight(this.castWeight);
+    if (this.chargeAction) this.chargeAction.setEffectiveWeight(this.chargeWeight * (1 - this.castWeight));
     this.mixer.update(dt);
   }
 
@@ -318,9 +423,9 @@ export class Player {
     eye.addScaledVector(right, Math.cos(this.bob * 0.5) * 0.03 * t * Math.min(1, hs / 4));
     eye.addScaledVector(dir, 0.12 * t);
 
-    const pivot = this.feet().add(new THREE.Vector3(0, 1.62, 0)).addScaledVector(right, 0.6);
-    // Keep the shoulder camera out of walls.
-    let dist = 4.3;
+    const pivot = this.feet().add(new THREE.Vector3(0, 1.62, 0)).addScaledVector(right, this.levitating ? 0.25 : 0.6);
+    // Pull back dramatically in third person during Zenith levitation so the blazing sun frames the scene!
+    let dist = this.levitating ? 6.8 : 4.3;
     const ray = new RAPIER.Ray(pivot, { x: -dir.x, y: -dir.y, z: -dir.z });
     const hit = this.physics.world.castRay(ray, dist + 0.3, true, RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC | RAPIER.QueryFilterFlags.EXCLUDE_KINEMATIC);
     if (hit) dist = Math.max(0.8, hit.timeOfImpact - 0.3);

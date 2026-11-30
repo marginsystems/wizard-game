@@ -13,10 +13,59 @@ export function randomInSphere(out: THREE.Vector3, r = 1): THREE.Vector3 {
   return out.multiplyScalar(r);
 }
 
-interface Ring { mesh: THREE.Mesh; t: number; life: number; r0: number; r1: number; mat: THREE.ShaderMaterial }
+interface Ring { mesh: THREE.Mesh; t: number; life: number; r0: number; r1: number; mat: THREE.ShaderMaterial; spin?: number }
 interface Flash { light: THREE.PointLight; t: number; life: number; peak: number }
 interface Decal { mesh: THREE.Mesh; t: number; life: number }
 interface Blast { v: THREE.Vector4; t: number; life: number; r0: number; r1: number; strength: number }
+
+const SIGIL_FRAG = /* glsl */ `
+  uniform vec3 uColour;
+  uniform float uAlpha;
+  uniform float uTime;
+  varying vec2 vUv;
+  float sdSegment(vec2 p, vec2 a, vec2 b) {
+    vec2 pa = p - a, ba = b - a;
+    float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+    return length(pa - ba * h);
+  }
+  void main() {
+    vec2 p = (vUv - 0.5) * 2.0;
+    float r = length(p);
+    if (r > 1.0) discard;
+    float a = atan(p.y, p.x);
+    // Concentric arcane rings
+    float outerRing = smoothstep(0.032, 0.008, abs(r - 0.94));
+    float midRing = smoothstep(0.025, 0.006, abs(r - 0.78));
+    float innerRing = smoothstep(0.025, 0.006, abs(r - 0.46));
+    float coreRing = smoothstep(0.022, 0.005, abs(r - 0.22));
+    // Runic notches around the outer band (0.78..0.94)
+    float runeBand = smoothstep(0.79, 0.81, r) * smoothstep(0.93, 0.91, r);
+    float ticks = smoothstep(0.3, 0.7, sin(a * 24.0 + uTime * 2.2) * cos(a * 12.0 - r * 28.0));
+    float runes = runeBand * ticks * 0.9;
+    // Dual counter-rotating 6-point hexagram star inside midRing
+    float rot1 = a + uTime * 0.65;
+    float rot2 = a - uTime * 0.55;
+    vec2 p1 = vec2(cos(rot1), sin(rot1)) * r;
+    vec2 p2 = vec2(cos(rot2), sin(rot2)) * r;
+    float star = 0.0;
+    for (int i = 0; i < 3; i++) {
+      float th = float(i) * 2.0943951;
+      float th2 = th + 2.0943951;
+      vec2 v0 = vec2(cos(th), sin(th)) * 0.76;
+      vec2 v1 = vec2(cos(th2), sin(th2)) * 0.76;
+      star = max(star, smoothstep(0.024, 0.006, sdSegment(p1, v0, v1)));
+      vec2 u0 = vec2(cos(th + 1.0471975), sin(th + 1.0471975)) * 0.76;
+      vec2 u1 = vec2(cos(th2 + 1.0471975), sin(th2 + 1.0471975)) * 0.76;
+      star = max(star, smoothstep(0.024, 0.006, sdSegment(p2, u0, u1)));
+    }
+    // Inner glowing mandala petals
+    float petal = smoothstep(0.022, 0.006, abs(r - (0.34 + 0.09 * cos(a * 8.0 - uTime * 1.4))));
+    float fill = (1.0 - smoothstep(0.0, 0.95, r)) * 0.16;
+    float glow = outerRing * 1.35 + midRing * 1.1 + innerRing + coreRing + runes + star * 1.15 + petal * 0.85 + fill;
+    vec3 col = mix(uColour, vec3(1.8, 1.7, 1.3), clamp(outerRing + star * 0.5, 0.0, 1.0));
+    gl_FragColor = vec4(col, clamp(glow, 0.0, 1.4) * uAlpha);
+  }
+`;
 
 const RING_VERT = /* glsl */ `
   varying vec2 vUv;
@@ -45,6 +94,10 @@ export class Effects {
   private trauma = 0;
   private shakeTime = 0;
   private hitstop = 0;
+  private slowMoTarget = 0;
+  private slowMo = 0;
+  private solarGlowTarget = 0;
+  private solarGlow = 0;
   private flashes: Flash[] = [];
   private rings: Ring[] = [];
   private decals: Decal[] = [];
@@ -52,6 +105,7 @@ export class Effects {
   private zoom = 0;
   private aberration = 0;
   private screenFlash = 0;
+  private flashCol = new THREE.Color(1, 0.92, 0.75);
   private fovKick = 0;
   readonly shakeOffset = new THREE.Vector3();
   readonly shakeRot = new THREE.Euler();
@@ -68,18 +122,36 @@ export class Effects {
     this.scorchTexture = makeScorchTexture();
   }
 
-  /** 0..1, squared for the actual shake so small hits stay subtle. */
-  shake(amount: number): void { this.trauma = Math.min(1.2, this.trauma + amount); }
+  /** 0..1.4, squared for the actual shake so small hits stay crisp and huge hits rattle the world. */
+  shake(amount: number): void { this.trauma = Math.min(1.45, this.trauma + amount); }
 
-  freeze(seconds: number): void { this.hitstop = Math.max(this.hitstop, seconds * 0.6); }
+  /** Distance-attenuated rumble for collapsing buildings & distant blasts. */
+  shakeAt(pos: THREE.Vector3, listener: THREE.Vector3, amount: number, reach = 42): void {
+    const d = pos.distanceTo(listener);
+    if (d >= reach) return;
+    const fall = 1 - d / reach;
+    this.shake(amount * fall * fall);
+  }
 
-  /** Game time scale: near zero during hitstop, eased back out. */
-  // A brief slow-down on big hits, not a freeze: a full stop reads as canned animation.
-  timeScale(): number { return this.hitstop > 0 ? 0.3 : 1; }
+  freeze(seconds: number): void { this.hitstop = Math.max(this.hitstop, seconds * 0.65); }
 
-  punch(zoom: number, aberration: number, flash = 0, fov = 0): void {
+  /** Smooth time dilation (0 = normal, 1 = precision Cleave slow-mo). */
+  setSlowMo(amount: number): void { this.slowMoTarget = Math.max(0, Math.min(1, amount)); }
+
+  /** Warm golden screen-edge radiance while charging Zenith. */
+  setSolarGlow(amount: number): void { this.solarGlowTarget = Math.max(0, Math.min(1, amount)); }
+
+  /** Game time scale: slows smoothly for Cleave precision aiming or briefly on heavy impacts. */
+  timeScale(): number {
+    const hitScale = this.hitstop > 0 ? 0.22 : 1;
+    const slowScale = 1 - this.slowMo * 0.84; // down to 0.16x while aiming Cleave!
+    return Math.min(hitScale, slowScale);
+  }
+
+  punch(zoom: number, aberration: number, flash = 0, fov = 0, colour?: THREE.ColorRepresentation): void {
     this.zoom = Math.max(this.zoom, zoom);
     this.aberration = Math.max(this.aberration, aberration);
+    if (flash >= this.screenFlash && colour !== undefined) this.flashCol.set(colour);
     this.screenFlash = Math.max(this.screenFlash, flash);
     this.fovKick = Math.max(this.fovKick, fov);
   }
@@ -122,6 +194,31 @@ export class Effects {
     mesh.renderOrder = 11;
     this.scene.add(mesh);
     this.rings.push({ mesh, t: 0, life, r0, r1, mat });
+  }
+
+  /** Create a reusable live rotating arcane magic circle mesh (for Zenith & Meteor targeting). */
+  createSigil(colour: THREE.ColorRepresentation = new THREE.Color(3.2, 2.2, 0.35)): { mesh: THREE.Mesh; mat: THREE.ShaderMaterial } {
+    const mat = new THREE.ShaderMaterial({
+      vertexShader: RING_VERT,
+      fragmentShader: SIGIL_FRAG,
+      uniforms: { uColour: { value: new THREE.Color(colour) }, uAlpha: { value: 1 }, uTime: { value: 0 } },
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+    });
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat);
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.renderOrder = 11;
+    return { mesh, mat };
+  }
+
+  /** One-shot expanding rotating arcane sigil on the ground. */
+  sigil(pos: THREE.Vector3, colour: THREE.ColorRepresentation, r0: number, r1: number, life: number): void {
+    const { mesh, mat } = this.createSigil(colour);
+    mesh.position.copy(pos);
+    this.scene.add(mesh);
+    this.rings.push({ mesh, t: 0, life, r0, r1, mat, spin: 0.9 });
   }
 
   scorch(pos: THREE.Vector3, radius: number): void {
@@ -202,24 +299,29 @@ export class Effects {
 
   update(realDt: number, dt: number, camera: THREE.Camera): void {
     this.hitstop = Math.max(0, this.hitstop - realDt);
+    this.slowMo += (this.slowMoTarget - this.slowMo) * (1 - Math.exp(-realDt * (this.slowMoTarget > this.slowMo ? 14 : 18)));
+    this.solarGlow += (this.solarGlowTarget - this.solarGlow) * (1 - Math.exp(-realDt * 8));
     this.glow.update(dt);
     this.smoke.update(dt);
 
-    this.trauma = Math.max(0, this.trauma - realDt * 1.5);
-    this.shakeTime += realDt * 28;
+    this.trauma = Math.max(0, this.trauma - realDt * 1.45);
+    this.shakeTime += realDt * 32;
     const s = this.trauma * this.trauma;
     const n = (o: number): number => (valueNoise(this.shakeTime + o, o * 3.7) * 2 - 1);
-    this.shakeOffset.set(n(1) * 0.32 * s, n(2) * 0.32 * s, n(3) * 0.18 * s);
-    this.shakeRot.set(n(4) * 0.055 * s, n(5) * 0.055 * s, n(6) * 0.09 * s);
+    this.shakeOffset.set(n(1) * 0.42 * s, n(2) * 0.42 * s, n(3) * 0.24 * s);
+    this.shakeRot.set(n(4) * 0.068 * s, n(5) * 0.068 * s, n(6) * 0.11 * s);
 
     this.zoom = Math.max(0, this.zoom - realDt * 3.2);
-    this.aberration = Math.max(0, this.aberration - realDt * 3);
-    this.screenFlash = Math.max(0, this.screenFlash - realDt * 4.5);
+    this.aberration = Math.max(0, this.aberration - realDt * 3.4);
+    this.screenFlash = Math.max(0, this.screenFlash - realDt * 4.2);
     this.fovKick *= Math.exp(-realDt * 6);
     const u = this.post.impact.uniforms;
     u['uZoom']!.value = this.zoom;
-    u['uAberration']!.value = this.aberration + s * 0.6;
+    u['uAberration']!.value = this.aberration + s * 0.45;
     u['uFlash']!.value = this.screenFlash;
+    (u['uFlashColour']!.value as THREE.Color).copy(this.flashCol);
+    u['uTimeSlow']!.value = this.slowMo;
+    u['uSolarGlow']!.value = this.solarGlow;
 
     for (const f of this.flashes) {
       if (f.t >= f.life) { f.light.intensity = 0; continue; }
@@ -234,6 +336,7 @@ export class Effects {
       const k = Math.min(1, r.t / r.life);
       const e = 1 - Math.pow(1 - k, 3);
       r.mesh.scale.setScalar(r.r0 + (r.r1 - r.r0) * e);
+      if (r.spin) r.mat.uniforms['uTime']!.value = r.t * r.spin * 2.5;
       r.mat.uniforms['uAlpha']!.value = (1 - k) * (1 - k) * 1.6;
       if (k >= 1) {
         this.scene.remove(r.mesh);

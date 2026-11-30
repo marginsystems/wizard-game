@@ -11,19 +11,21 @@ const BONES: [number, number][] = [
 ];
 
 export const POSE_COLOUR: Record<Pose, string> = {
-  open: '#8fd8ff',
+  open: '#c9a2ff',
   fist: '#ffb45c',
   point: '#ff7a4d',
-  pinch: '#c9a2ff',
+  pinch: '#8fd8ff',
+  peace: '#ffe066',
   other: '#d9e6ff',
 };
 
 const POSE_LABEL: Record<Pose, string> = {
-  open: 'Open hand',
-  fist: 'Fist',
-  point: 'Pointing',
-  pinch: 'Pinch',
-  other: 'Hand',
+  open: 'Open · Push forward',
+  fist: 'Fist · Slam Meteor',
+  point: 'Point · Flick Fireball',
+  pinch: 'Pinch · Draw Cleave',
+  peace: 'Peace · Charge Zenith',
+  other: 'Hand tracked',
 };
 
 /** The webcam inset: mirrored video, the tracked skeleton and the palm's trail. */
@@ -102,6 +104,16 @@ export class CamOverlay {
       g.stroke();
       g.fillStyle = '#fff';
       for (const [x, y] of pts) { g.beginPath(); g.arc(x, y, 2.2 * dpr, 0, Math.PI * 2); g.fill(); }
+      if (state.zenithCharge > 0.02) {
+        const [px, py] = map(state.palm);
+        g.strokeStyle = '#ffe066';
+        g.lineWidth = 4 * dpr;
+        g.shadowColor = '#ffaa00';
+        g.shadowBlur = 14 * dpr;
+        g.beginPath();
+        g.arc(px, py, 24 * dpr, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * state.zenithCharge);
+        g.stroke();
+      }
     }
     g.restore();
     const cast = frame ? `${POSE_LABEL[state.pose]}${state.armed ? '' : ' · cast'}` : this.otherHand ? `Show your ${this.hand} hand · J swaps` : 'No hand';

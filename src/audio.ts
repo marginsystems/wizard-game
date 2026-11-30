@@ -332,6 +332,20 @@ export class Sfx {
     if (!this.play('chime', { rate })) this.synthShimmer(660 * rate, 0.1, 0.7);
   }
 
+  /** Rising solar chord when charging Zenith. */
+  zenithCharge(): void {
+    this.play('chime', { rate: 0.75, gain: 0.85 });
+    this.synthShimmer(290, 0.14, 1.3);
+  }
+
+  /** Cataclysmic solar detonation for Zenith impact. */
+  zenithImpact(at?: THREE.Vector3): void {
+    this.meteorImpact(at);
+    this.play('fireballExplode', { at, minDistanceGain: 0.65, gain: 1.25, rate: 0.72 });
+    this.synthBoom(2.2, at);
+    this.duckMusic(0.2, 2.2);
+  }
+
   // ---- Destruction sounds ---------------------------------------------------
 
   /**

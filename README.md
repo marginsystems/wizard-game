@@ -15,12 +15,13 @@ Open http://localhost:8793, pick **Play with hand tracking**, and allow the came
 
 | Spell | Gesture | Key |
 | --- | --- | --- |
-| Cleave | Swipe an open hand fast: everything on the line you draw is cut in two | 1 / left click |
-| Fireball | Point a finger and flick it: blows a hole in walls | 2 / right click |
-| Force Push | Push an open palm at the camera: punches through the wall in front | 3 / E |
+| Cleave | Pinch & drag a line in time-slow, release to slice (or fast open-hand chop) | 1 / hold & drag left click |
+| Fireball | Point an index finger and flick forward: blasts through walls | 2 / right click |
+| Force Push | Push an open palm at the camera: telekinetic shockwave | 3 / E |
 | Meteor | Make a fist and slam it down: digs a crater, throws everything around | 4 / Q |
+| Zenith | Hold a Peace sign ✌ to levitate & summon a blazing sun over a golden sigil, release to hurl | 5 / F / - (hold & release) |
 
-WASD to move, Shift to run, Space to jump, V switches first and third person, R rebuilds the village and fills the craters, M turns sound on.
+WASD to move, Shift to run, Space to jump, V switches first and third person (with stylized first-person wizard staff), R rebuilds the valley and fills the craters, M turns sound on.
 
 Tracking follows only your right hand, so the other one can hold a mic. If your camera mirrors its own feed and it follows the wrong hand, press J to swap (remembered in the browser).
 

@@ -15,6 +15,8 @@ const ImpactShader = {
     uFlashColour: { value: new THREE.Color(1, 0.9, 0.7) },
     uVignette: { value: 0.13 },
     uTravel: { value: 0 },
+    uTimeSlow: { value: 0 },
+    uSolarGlow: { value: 0 },
     uPixel: { value: new THREE.Vector2(1, 1) },
     uCentre: { value: new THREE.Vector2(0.5, 0.5) },
   },
@@ -24,22 +26,22 @@ const ImpactShader = {
   `,
   fragmentShader: /* glsl */ `
     uniform sampler2D tDiffuse;
-    uniform float uAberration, uZoom, uFlash, uVignette;
+    uniform float uAberration, uZoom, uFlash, uVignette, uTimeSlow, uSolarGlow;
     uniform vec3 uFlashColour;
     uniform vec2 uCentre, uPixel;
     uniform float uTravel;
     varying vec2 vUv;
     void main() {
       vec2 d = vUv - uCentre;
-      float edge = smoothstep(0.32, 0.66, length(d));
+      float edge = smoothstep(0.32, 0.68, length(d));
       vec3 col;
       if (uZoom + uAberration > 0.001) {
         col = vec3(0.0);
         const int N = 8;
         for (int i = 0; i < N; i++) {
           float t = float(i) / float(N - 1);
-          vec2 uv = uCentre + d * (1.0 - uZoom * t * 0.12);
-          vec2 ab = d * uAberration * 0.012;
+          vec2 uv = uCentre + d * (1.0 - uZoom * t * 0.10);
+          vec2 ab = d * uAberration * 0.0062;
           col.r += texture2D(tDiffuse, uv + ab).r;
           col.g += texture2D(tDiffuse, uv).g;
           col.b += texture2D(tDiffuse, uv - ab).b;
@@ -53,11 +55,25 @@ const ImpactShader = {
         vec2 offset = normalize(d) * uPixel * (1.9 * uTravel * edge);
         col = col * 0.5 + 0.25 * (texture2D(tDiffuse, vUv + offset).rgb + texture2D(tDiffuse, vUv - offset).rgb);
       }
-      // Cool skylight in shade, with a warmer shoulder on sunlit surfaces.
+      // Cool skylight in shade, with a warmer stylized shoulder on sunlit surfaces.
       float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      col *= mix(vec3(0.93, 0.99, 1.09), vec3(1.04, 1.01, 0.965), smoothstep(0.08, 0.85, luma));
+      col *= mix(vec3(0.92, 0.99, 1.10), vec3(1.06, 1.02, 0.96), smoothstep(0.08, 0.85, luma));
       col += vec3(0.006, 0.009, 0.016) * (1.0 - smoothstep(0.0, 0.27, luma));
-      col *= 1.0 - uVignette * edge;
+      // Subtle stylized saturation lift for lush cartoon meadow vibrancy.
+      col = mix(vec3(luma), col, 1.07);
+      // Cleave precision time-slow: slight cool desaturation + crisp arcane vignette.
+      if (uTimeSlow > 0.001) {
+        float g = dot(col, vec3(0.2126, 0.7152, 0.0722));
+        vec3 slowTint = mix(col, vec3(g) * vec3(0.84, 0.96, 1.14), 0.42 * uTimeSlow);
+        col = mix(col, slowTint, uTimeSlow);
+        col += vec3(0.05, 0.16, 0.30) * edge * uTimeSlow * 0.55;
+      }
+      // Zenith solar charge: warm golden corona wash around the edges.
+      if (uSolarGlow > 0.001) {
+        col *= mix(vec3(1.0), vec3(1.09, 1.01, 0.86), uSolarGlow * 0.65);
+        col += vec3(0.28, 0.16, 0.03) * edge * uSolarGlow * 0.6;
+      }
+      col *= 1.0 - (uVignette + uTimeSlow * 0.18) * edge;
       col += uFlashColour * uFlash;
       gl_FragColor = vec4(col, 1.0);
     }
@@ -76,7 +92,7 @@ export function createPost(renderer: THREE.WebGLRenderer, scene: THREE.Scene, ca
   const target = new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType, samples: 4 });
   const composer = new EffectComposer(renderer, target);
   composer.addPass(new RenderPass(scene, camera));
-  const bloom = new UnrealBloomPass(new THREE.Vector2(size.x, size.y), 0.26, 0.6, 1.05);
+  const bloom = new UnrealBloomPass(new THREE.Vector2(size.x, size.y), 0.30, 0.62, 0.98);
   composer.addPass(bloom);
   const impact = new ShaderPass(ImpactShader);
   impact.uniforms['uPixel']!.value.set(1 / size.x, 1 / size.y);
