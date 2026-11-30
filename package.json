@@ -1,0 +1,25 @@
+{
+  "name": "wizard-game",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "A wizard game you play with your hand: webcam hand tracking casts spells in a Three.js world.",
+  "license": "MIT",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -p tsconfig.json && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc -p tsconfig.json",
+    "postinstall": "node tools/copy-mediapipe.mjs"
+  },
+  "dependencies": {
+    "@dimforge/rapier3d-compat": "0.21.0",
+    "@mediapipe/tasks-vision": "1.2.3",
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "0.187.0",
+    "typescript": "7.0.2",
+    "vite": "8.4.0"
+  }
+}

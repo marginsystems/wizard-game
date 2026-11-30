@@ -1,0 +1,253 @@
+import * as THREE from 'three';
+import { Physics, RAPIER } from './physics.ts';
+import { buildTerrain, commitGrass } from './world/terrain.ts';
+import { setupSky } from './world/sky.ts';
+import { loadKits, loadTrimAtlas } from './world/kit.ts';
+import { buildTown } from './world/town.ts';
+import { createFieldUniforms, createMeadow } from './world/grass.ts';
+import { createPost } from './fx/post.ts';
+import { Effects, randomInSphere } from './fx/effects.ts';
+import { Destructibles, placeDestructibles } from './destructibles.ts';
+import { Player } from './player.ts';
+import { Input } from './input.ts';
+import { Spells } from './spells.ts';
+import { Hud } from './hud.ts';
+import { Sfx } from './audio.ts';
+import { HandTracker, type HandFrame } from './hand/tracker.ts';
+import { GestureRecognizer, type GestureEvent, type SpellKind } from './hand/gestures.ts';
+import { CamOverlay } from './hand/overlay.ts';
+import { MagicHand } from './magic-hand.ts';
+import { playGesture } from './hand/synthetic.ts';
+import { installUiSprings } from './util.ts';
+
+const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
+
+async function main(): Promise<void> {
+  installUiSprings();
+  const loadingBar = document.querySelector<HTMLElement>('#loading .bar i')!;
+  const progress = (k: number): void => { loadingBar.style.width = `${Math.round(k * 100)}%`; };
+
+  const canvas = $<HTMLCanvasElement>('game');
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+  renderer.setSize(innerWidth, innerHeight);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 0.95;
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.05, 1500);
+  scene.add(camera);
+
+  const physics = new Physics();
+  await physics.init();
+  progress(0.1);
+
+  const terrain = buildTerrain();
+  scene.add(terrain.mesh);
+  physics.addStaticTrimesh(terrain.vertices, terrain.indices);
+  const lighting = setupSky(scene, renderer);
+  progress(0.2);
+
+  await loadTrimAtlas(renderer);
+  const kit = await loadKits({
+    forest: 'assets/props/forest.glb',
+    buildings: 'assets/props/gothic_buildings.glb',
+    street: 'assets/props/gothic_street.glb',
+    town: 'assets/props/town_props.glb',
+    rocks: 'assets/props/rocks.glb',
+    tower: 'assets/props/watchtower.glb',
+    wilds: 'assets/props/gothic_wilds.glb',
+    cover: 'assets/props/ground_cover.glb',
+    chapel: 'assets/props/gothic_chapel.glb',
+    monument: 'assets/props/monument.glb',
+    gothic: 'assets/props/gothic.glb',
+  }, (d, t) => progress(0.2 + 0.55 * d / t));
+
+  const town = buildTown(kit, terrain, physics);
+  scene.add(town.group);
+  commitGrass(terrain);
+  const field = createFieldUniforms();
+  field.uSunDir.value.copy(lighting.sunDir);
+  scene.add(createMeadow(terrain.heightTexture, field));
+
+  const post = createPost(renderer, scene, camera);
+  const fx = new Effects(scene, post, field);
+  const sfx = new Sfx();
+  const props = new Destructibles(kit, physics, fx, sfx);
+  placeDestructibles(props, town.blocked);
+  scene.add(props.group);
+
+  const player = new Player(physics);
+  await player.load();
+  scene.add(player.root);
+  progress(0.95);
+
+  const spells = new Spells(scene, physics, props, fx, sfx, kit, () => player.collider);
+  const hud = new Hud();
+  const input = new Input(canvas);
+  const tracker = new HandTracker();
+  const gestures = new GestureRecognizer();
+  const overlay = new CamOverlay($<HTMLCanvasElement>('cam'), $('cam-label'), tracker.video);
+  const magicHand = new MagicHand(camera);
+  const pendingGestures: GestureEvent[] = [];
+  let handFrame: HandFrame | null = null;
+  tracker.onFrame((f) => {
+    handFrame = f;
+    if (!f) { gestures.reset(); return; }
+    if (tracker.video.videoWidth) gestures.aspect = tracker.video.videoWidth / tracker.video.videoHeight;
+    const ev = gestures.update(f);
+    if (ev) pendingGestures.push(ev);
+  });
+
+  // Warm the shaders so the first spell does not hitch.
+  renderer.compile(scene, camera);
+  progress(1);
+  const loading = $('loading');
+  loading.style.opacity = '0';
+  setTimeout(() => loading.remove(), 800);
+
+  // ---- menu ----------------------------------------------------------------
+  const menu = $('menu'), hudEl = $('hud'), camWrap = $('cam-wrap'), status = $('menu-status');
+  let playing = false;
+  let handMode = false;
+  let showCam = true;
+  camWrap.classList.add('off');
+  const begin = async (withHand: boolean): Promise<void> => {
+    sfx.unlock();
+    input.lock();
+    playing = true;
+    menu.classList.add('hidden');
+    hudEl.classList.remove('hidden');
+    if (withHand && !tracker.running) {
+      status.classList.remove('show');
+      try {
+        await tracker.start();
+        handMode = true;
+        camWrap.classList.toggle('off', !showCam);
+        if (!player.firstPerson) player.toggleView();
+      } catch (e) {
+        handMode = false;
+        status.textContent = `Camera unavailable: ${e instanceof Error ? e.message : String(e)}. Mouse and keys still work.`;
+        status.classList.add('show');
+      }
+    } else if (withHand) {
+      handMode = true;
+      camWrap.classList.toggle('off', !showCam);
+    }
+  };
+  $('play-hand').addEventListener('click', () => { void begin(true); });
+  $('play-mouse').addEventListener('click', () => { void begin(false); });
+  document.addEventListener('pointerlockchange', () => {
+    if (!document.pointerLockElement && playing) {
+      playing = false;
+      menu.classList.remove('hidden');
+    }
+  });
+  canvas.addEventListener('click', () => { if (playing && !input.locked) input.lock(); });
+
+  // ---- casting -------------------------------------------------------------
+  const ray = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 });
+  const aimTarget = (out: THREE.Vector3): THREE.Vector3 => {
+    const dir = camera.getWorldDirection(new THREE.Vector3());
+    ray.origin = { x: camera.position.x, y: camera.position.y, z: camera.position.z };
+    ray.dir = { x: dir.x, y: dir.y, z: dir.z };
+    const hit = physics.world.castRay(ray, 140, true, undefined, undefined, player.collider);
+    return out.copy(camera.position).addScaledVector(dir, hit ? hit.timeOfImpact : 70);
+  };
+  let now = 0;
+  const cast = (spell: SpellKind, screenDir: { x: number; y: number }, power: number): void => {
+    if (!hud.ready(spell, now)) return;
+    const aim = camera.getWorldDirection(new THREE.Vector3());
+    const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0).normalize();
+    const up = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 1).normalize();
+    let origin: THREE.Vector3;
+    if (player.firstPerson && magicHand.visible()) origin = magicHand.palmWorld();
+    else if (player.firstPerson) origin = camera.position.clone().addScaledVector(right, 0.25).addScaledVector(up, -0.2).addScaledVector(aim, 0.6);
+    else origin = player.staffTipWorld();
+    player.cast(spell);
+    spells.cast({ spell, origin, aim, target: aimTarget(new THREE.Vector3()), camRight: right, camUp: up, screenDir, power });
+    hud.cast(spell, now);
+  };
+
+  // Test hooks for headless checks and tuning.
+  (window as unknown as Record<string, unknown>)['__wizard'] = {
+    cast: (k: SpellKind) => cast(k, { x: 1, y: 0.2 }, 0.5),
+    gesture: (k: SpellKind) => playGesture(k, (f) => tracker.inject(f)),
+    toggleView: () => player.toggleView(),
+    player, camera, props, gestures, renderer, scene, post, fx,
+    look: (yaw: number, pitch: number) => { player.yaw = yaw; player.pitch = pitch; },
+    teleport: (x: number, z: number) => { player.position.set(x, player.position.y + 2, z); },
+    start: (hand: boolean) => begin(hand),
+  };
+
+  addEventListener('resize', () => {
+    renderer.setSize(innerWidth, innerHeight);
+    post.resize(innerWidth, innerHeight);
+    camera.aspect = innerWidth / innerHeight;
+    camera.updateProjectionMatrix();
+  });
+
+  // ---- loop ------------------------------------------------------------------
+  const clock = new THREE.Clock();
+  const sparkle = new THREE.Color(1, 1.8, 3.2);
+  const frame = (): void => {
+    const dt = Math.min(clock.getDelta(), 1 / 20);
+    const gdt = dt * fx.timeScale();
+    now += dt;
+
+    tracker.poll();
+    if (playing) {
+      if (input.wasPressed('KeyV')) player.toggleView();
+      if (input.wasPressed('KeyR')) props.resetAll();
+      if (input.wasPressed('KeyM')) sfx.toggleMute();
+      if (input.wasPressed('KeyH')) { showCam = !showCam; camWrap.classList.toggle('off', !showCam || !handMode); }
+      const keyed: [string, SpellKind][] = [['Digit1', 'cleave'], ['Digit2', 'fireball'], ['Digit3', 'push'], ['Digit4', 'meteor'], ['KeyE', 'push'], ['KeyQ', 'meteor']];
+      for (const [code, k] of keyed) if (input.wasPressed(code)) cast(k, { x: Math.random() < 0.5 ? 1 : -1, y: (Math.random() - 0.5) * 0.8 }, 0.5);
+      for (const c of input.takeClicks()) {
+        if (c.button === 0) {
+          const len = Math.hypot(c.dx, c.dy);
+          cast('cleave', len > 4 ? { x: c.dx / len, y: c.dy / len } : { x: 1, y: 0.15 }, Math.min(1, len / 120));
+        } else if (c.button === 2) cast('fireball', { x: 0, y: -1 }, 0.5);
+      }
+    } else input.takeClicks();
+    for (const g of pendingGestures.splice(0)) if (playing) cast(g.spell, g.dir, g.power);
+
+    player.update(gdt, playing ? input : null, playing && input.locked);
+    physics.step(gdt, () => {});
+    props.update(gdt);
+    spells.update(gdt);
+    fx.update(dt, gdt, camera);
+    player.updateCamera(camera, dt, fx.shakeOffset, fx.shakeRot, fx.fov());
+    lighting.follow(player.position);
+    sfx.setListener(camera.position);
+
+    field.uTime.value += gdt;
+    field.uCenter.value.set(camera.position.x, camera.position.z);
+    field.uPlayer.value.copy(player.feet());
+
+    const st = gestures.state;
+    const charge = Math.min(1, st.speed / 8 + Math.max(0, st.growth) / 3);
+    magicHand.update(handFrame, st.pose, charge, player.firstPerson && handMode, camera, dt);
+    if (magicHand.visible() && charge > 0.5) {
+      const tip = magicHand.tipWorld(8);
+      fx.glow.spawn({ pos: tip, vel: randomInSphere(new THREE.Vector3(), 0.4), life: 0.3, size: 0.04, sizeEnd: 0, colour: sparkle, drag: 2 });
+    }
+    if (handMode && showCam) overlay.draw(handFrame, st, performance.now());
+    hud.update(now);
+
+    fx.glow.setViewportHeight(renderer.domElement.height);
+    fx.smoke.setViewportHeight(renderer.domElement.height);
+    post.composer.render(dt);
+    input.endFrame();
+    requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
+}
+
+main().catch((e: unknown) => {
+  console.error(e);
+  const l = document.getElementById('loading');
+  if (l) l.querySelector('span')!.textContent = `Could not start: ${e instanceof Error ? e.message : String(e)}`;
+});
