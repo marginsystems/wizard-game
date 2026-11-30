@@ -202,6 +202,39 @@ html, body {
 }
 #cast-name.show { opacity: 1; transform: translateY(0) scale(1); }
 
+#combo {
+  position: absolute;
+  top: 56px;
+  right: 18px;
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  padding: 6px 13px;
+  border-radius: 999px;
+  background: rgba(16, 12, 32, 0.58);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 224, 102, 0.35);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
+  opacity: 0;
+  transform: translateY(-6px) scale(0.9);
+  transition: opacity 260ms ease, transform var(--spring-dur) var(--spring);
+}
+#combo.on { opacity: 1; transform: translateY(0) scale(1); }
+#combo.pop { transform: translateY(0) scale(1.1); }
+#combo .num {
+  font-size: 20px;
+  font-weight: 800;
+  color: #ffe066;
+  text-shadow: 0 0 12px rgba(255, 196, 60, 0.75);
+}
+#combo span {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: rgba(255, 248, 232, 0.85);
+}
+
 #hints {
   position: absolute;
   top: 18px;
@@ -294,19 +327,20 @@ html, body {
   transition: opacity var(--spring-dur) var(--spring-soft);
 }
 #menu .card {
-  width: min(520px, calc(100vw - 32px));
-  padding: 30px 30px 24px;
+  width: min(540px, calc(100vw - 32px));
+  padding: 22px 26px 18px;
   border-radius: 14px;
-  background: rgba(16, 11, 32, 0.62);
+  background: rgba(16, 11, 32, 0.66);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(255, 255, 255, 0.08);
   transform: translateY(0) scale(1);
   transition: transform var(--spring-dur) var(--spring);
 }
 #menu.hidden .card { transform: translateY(14px) scale(0.97); }
 #menu h1 {
   margin: 0;
-  font-size: 46px;
+  font-size: 40px;
   letter-spacing: 0.3em;
   font-weight: 800;
   text-transform: uppercase;
@@ -315,7 +349,7 @@ html, body {
   background-clip: text;
   color: transparent;
 }
-#menu .sub { margin: 6px 0 20px; color: var(--ink-dim); }
+#menu .sub { margin: 4px 0 14px; font-size: 14px; color: var(--ink-dim); }
 #menu .buttons { display: flex; gap: 10px; flex-wrap: wrap; }
 #menu button {
   font: inherit;
@@ -376,16 +410,16 @@ html, body {
   transition: max-height var(--spring-dur) var(--spring-soft), opacity 300ms ease, margin var(--spring-dur) var(--spring-soft);
 }
 #menu-status.show { max-height: 60px; opacity: 1; margin-top: 12px; }
-.howto { margin-top: 22px; display: grid; gap: 6px; }
+.howto { margin-top: 14px; display: grid; gap: 5px; }
 .howto div {
   display: grid;
-  grid-template-columns: 96px 1fr auto;
+  grid-template-columns: 98px 1fr auto;
   align-items: center;
   gap: 10px;
-  padding: 8px 10px;
+  padding: 6px 10px;
   border-radius: 8px;
-  background: rgba(255, 255, 255, 0.04);
-  font-size: 13px;
+  background: rgba(255, 255, 255, 0.045);
+  font-size: 12.5px;
 }
 .howto span { color: var(--ink-dim); }
 kbd {

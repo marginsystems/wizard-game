@@ -9,6 +9,7 @@ const SPELL_GLOW: Record<SpellKind | 'idle', THREE.Color> = {
   push: new THREE.Color(0.75, 0.55, 1.0),
   meteor: new THREE.Color(1.0, 0.72, 0.22),
   zenith: new THREE.Color(1.0, 0.88, 0.28),
+  bolt: new THREE.Color(0.58, 0.88, 1.0),
 };
 
 /**
@@ -307,6 +308,13 @@ export class FirstPersonStaff {
         pz -= 0.26 * recoil;
         py -= 0.12 * recoil;
         rx -= 0.55 * recoil;
+      } else if (this.castSpell === 'bolt') {
+        // Snappy forward electric jab with high-frequency spark shudder!
+        const jitter = Math.sin(this.time * 90) * 0.015 * (1 - k);
+        px += jitter;
+        py += 0.06 * recoil + jitter * 0.6;
+        pz -= 0.24 * recoil;
+        rx -= 0.4 * recoil;
       }
       if (this.castT >= 1) this.castSpell = null;
     }

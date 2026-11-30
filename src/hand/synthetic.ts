@@ -15,7 +15,7 @@ function handWorld(pose: Pose): P3[] {
   thumb.forEach(([x, y], i) => { out[1 + i] = { x: x!, y: y!, z: -0.01 }; });
   const bases = [0.03, 0.008, -0.014, -0.034];
   bases.forEach((bx, f) => {
-    const ext = pose === 'open' || (pose === 'point' && f === 0) || (pose === 'peace' && f <= 1) || (pose === 'pinch' && f > 0) || (pose === 'other' && f < 2);
+    const ext = pose === 'open' || (pose === 'point' && f === 0) || (pose === 'peace' && f <= 1) || (pose === 'horns' && (f === 0 || f === 3)) || (pose === 'pinch' && f > 0) || (pose === 'other' && f < 2);
     const i = 5 + f * 4;
     out[i] = { x: bx, y: -0.03, z: 0 };
     if (ext) {
@@ -49,6 +49,7 @@ const SCRIPT: Record<SpellKind, { pose: Pose; move: (k: number) => { x: number; 
   push: { pose: 'open', move: (k) => ({ x: 0.5, y: 0.5, s: 1 + 0.8 * k }) },
   meteor: { pose: 'fist', move: (k) => ({ x: 0.5, y: 0.3 + 0.4 * k, s: 1 }) },
   zenith: { pose: 'peace', move: (k) => ({ x: 0.5, y: 0.55 - 0.12 * k, s: 1 }), dur: 1650 },
+  bolt: { pose: 'horns', move: (k) => ({ x: 0.5, y: 0.55 - 0.22 * k, s: 1 + 0.45 * k }) },
 };
 
 /** Plays a gesture into a sink over ~0.75 s (or ~1.65 s for Zenith) of real time. */

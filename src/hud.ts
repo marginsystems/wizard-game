@@ -7,14 +7,19 @@ const ICONS: Record<SpellKind, string> = {
   push: '<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M8 9c3 4 3 10 0 14"/><path d="M14 6c4 6 4 14 0 20"/><path d="M20 3c5 8 5 18 0 26"/></svg>',
   meteor: '<svg viewBox="0 0 32 32" fill="currentColor"><circle cx="20" cy="20" r="6"/><path d="M4 4l11 11M9 3l8 8M3 9l8 8" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
   zenith: '<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="16" cy="16" r="6.5" fill="currentColor"/><path d="M16 2.5v4M16 25.5v4M2.5 16h4M25.5 16h4M6.5 6.5l2.8 2.8M22.7 22.7l2.8 2.8M25.5 6.5l-2.8 2.8M9.3 22.7l-2.8 2.8"/></svg>',
+  bolt: '<svg viewBox="0 0 32 32" fill="currentColor"><path d="M18.5 2L7 17.5h7.5L12.5 30 25 14.5h-7.5L18.5 2z"/></svg>',
 };
 
-const ORDER: SpellKind[] = ['cleave', 'fireball', 'push', 'meteor', 'zenith'];
+const ORDER: SpellKind[] = ['cleave', 'fireball', 'push', 'meteor', 'zenith', 'bolt'];
 const RING_CIRCUMFERENCE = 2 * Math.PI * 19;
 
 export class Hud {
   private slots = new Map<SpellKind, { el: HTMLElement; cool: HTMLElement; until: number; total: number }>();
   private castName = document.getElementById('cast-name')!;
+  private comboEl = document.getElementById('combo')!;
+  private comboNum = this.comboEl.querySelector<HTMLElement>('.num')!;
+  private comboCount = 0;
+  private comboUntil = 0;
   private crosshair = document.getElementById('crosshair')!;
   private chargeRing = document.getElementById('charge-ring')!;
   private chargeFill = this.chargeRing.querySelector<SVGCircleElement>('.fill')!;
@@ -109,10 +114,28 @@ export class Hud {
     this.nameTimer = window.setTimeout(() => this.castName.classList.remove('show'), 1100);
   }
 
+  /** Increment the destruction chain counter when structures or props shatter! */
+  addBreak(pieces: number, now: number): void {
+    if (now > this.comboUntil) this.comboCount = 0;
+    this.comboCount += pieces;
+    this.comboUntil = now + 2.4;
+    if (this.comboCount >= 4) {
+      this.comboNum.textContent = `${this.comboCount}`;
+      this.comboEl.classList.add('on');
+      this.comboEl.classList.remove('pop');
+      void this.comboEl.offsetWidth;
+      this.comboEl.classList.add('pop');
+    }
+  }
+
   update(now: number): void {
     for (const s of this.slots.values()) {
       const k = Math.max(0, (s.until - now) / s.total);
       s.cool.style.transform = `scaleY(${k})`;
+    }
+    if (this.comboCount > 0 && now > this.comboUntil) {
+      this.comboCount = 0;
+      this.comboEl.classList.remove('on', 'pop');
     }
   }
 }

@@ -48,6 +48,7 @@ export const SPELL_INFO: Record<SpellKind, { name: string; colour: string; coold
   push: { name: 'Force Push', colour: '#c9a2ff', cooldown: 0.55 },
   meteor: { name: 'Meteor', colour: '#ffcf6a', cooldown: 1.05 },
   zenith: { name: 'Zenith', colour: '#ffe066', cooldown: 2.4 },
+  bolt: { name: 'Lightning', colour: '#78d8ff', cooldown: 0.38 },
 };
 
 const SOLAR_VERT = /* glsl */ `
@@ -285,6 +286,7 @@ export class Spells {
     else if (c.spell === 'fireball') this.fireball(c);
     else if (c.spell === 'push') this.push(c);
     else if (c.spell === 'meteor') this.meteor(c);
+    else if (c.spell === 'bolt') this.bolt(c);
     else this.zenith(c);
   }
 
@@ -543,8 +545,29 @@ export class Spells {
     this.fx.blast(at.x, at.z, radius * 1.7, 1.4);
     this.fx.shake(0.55 * strength);
     this.fx.freeze(0.07);
-    this.fx.punch(0.5, 0.9, 0.06, 0.22);
+    this.fx.punch(0.5, 0.9, 0.08, 0.22, 0xffaa55);
     this.sfx.boom(0.9 * strength, at);
+    // Lingering fiery ground embers for ~2.2 seconds after detonation!
+    let emberT = 0;
+    const floorY = heightAt(at.x, at.z) + 0.15;
+    this.active.push({
+      update: (dt) => {
+        emberT += dt;
+        if (Math.random() < dt * 28 * (1 - emberT / 2.2)) {
+          const a = Math.random() * Math.PI * 2, r = Math.random() * radius * 0.42;
+          this.fx.glow.spawn({
+            pos: new THREE.Vector3(at.x + Math.cos(a) * r, floorY, at.z + Math.sin(a) * r),
+            vel: new THREE.Vector3((Math.random() - 0.5) * 1.5, 2.2 + Math.random() * 2.8, (Math.random() - 0.5) * 1.5),
+            life: 0.45 + Math.random() * 0.4,
+            size: 0.55,
+            sizeEnd: 0,
+            colour: Math.random() < 0.5 ? new THREE.Color(4.5, 2.2, 0.4) : new THREE.Color(3.2, 0.7, 0.1),
+            drag: 1.5,
+          });
+        }
+        return emberT < 2.2;
+      },
+    });
     this.breakChunks(at, radius * 1.3, new THREE.Vector3(2.3, 2.3, 2.3).multiplyScalar(radius / 6.5), 9 * strength, 2);
     for (const b of this.props.bodiesNear(at, radius * 1.6)) {
       if (b.kind === 'chunk' || !this.props.isLive(b)) continue;
@@ -575,8 +598,9 @@ export class Spells {
     this.fx.punch(0.9, 1.4, 0, 0.3);
     this.fx.freeze(0.05);
     for (let i = 0; i < 3; i++) {
-      setTimeout(() => this.fx.ring(origin.clone().addScaledVector(fwd, 1.5 + i * 1.2), fwd, new THREE.Color(1.2, 0.9, 2.6), 0.3, 7 + i * 3, 0.45 + i * 0.1, 0.18), i * 60);
+      setTimeout(() => this.fx.ring(origin.clone().addScaledVector(fwd, 1.5 + i * 1.2), fwd, new THREE.Color(1.4, 0.95, 3.0), 0.3, 7 + i * 3, 0.45 + i * 0.1, 0.18), i * 60);
     }
+    this.fx.sigil(origin.clone().addScaledVector(fwd, 1.2).setY(heightAt(origin.x, origin.z) + 0.18), new THREE.Color(1.6, 1.0, 3.2), 0.8, 5.5, 0.55);
     for (let i = 0; i < 140; i++) {
       const d = fwd.clone().add(randomInSphere(new THREE.Vector3(), 0.55)).normalize();
       this.fx.glow.spawn({ pos: origin.clone().addScaledVector(d, 1 + Math.random()), vel: d.multiplyScalar(22 + Math.random() * 20), life: 0.35 + Math.random() * 0.3, size: 0.25, sizeEnd: 0.05, colour: new THREE.Color(1.2, 1.1, 2.8), drag: 3.5 });
@@ -939,6 +963,155 @@ export class Spells {
           else this.props.push(b, dv, 2.2);
         }
         return wave < maxR;
+      },
+    });
+  }
+
+  // ---- Arcane Lightning: branching jagged chain bolt (Small Magic cover art!) ----
+
+  private makeBoltMesh(from: THREE.Vector3, to: THREE.Vector3, jag: number, radius: number, segments = 14): THREE.Group {
+    const pts: THREE.Vector3[] = [];
+    const dir = to.clone().sub(from);
+    const len = Math.max(0.5, dir.length());
+    const n = dir.clone().divideScalar(len);
+    const u = new THREE.Vector3(Math.abs(n.y) < 0.9 ? 0 : 1, Math.abs(n.y) < 0.9 ? 1 : 0, 0).cross(n).normalize();
+    const v = new THREE.Vector3().crossVectors(n, u).normalize();
+    for (let i = 0; i <= segments; i++) {
+      const k = i / segments;
+      const p = from.clone().lerp(to, k);
+      if (i > 0 && i < segments) {
+        const env = Math.sin(k * Math.PI);
+        const amp = jag * env * Math.min(1.6, len / 14);
+        p.addScaledVector(u, (Math.random() - 0.5) * 2 * amp);
+        p.addScaledVector(v, (Math.random() - 0.5) * 2 * amp);
+      }
+      pts.push(p);
+    }
+    const curve = new THREE.CatmullRomCurve3(pts);
+    const group = new THREE.Group();
+    const core = new THREE.Mesh(
+      new THREE.TubeGeometry(curve, segments * 2, radius, 6, false),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(5.5, 7.5, 11.0) }),
+    );
+    const glow = new THREE.Mesh(
+      new THREE.TubeGeometry(curve, segments * 2, radius * 2.5, 6, false),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(0.45, 1.6, 5.2), transparent: true, opacity: 0.42, blending: THREE.AdditiveBlending, depthWrite: false }),
+    );
+    group.add(core, glow);
+
+    // Forked side branches crackling off the main trunk.
+    const branches = radius > 0.028 ? 5 : 1;
+    for (let b = 0; b < branches; b++) {
+      const idx = Math.max(2, Math.min(segments - 2, Math.floor((0.2 + Math.random() * 0.6) * segments)));
+      const start = pts[idx]!;
+      const end = start.clone()
+        .addScaledVector(n, len * (0.12 + Math.random() * 0.18))
+        .addScaledVector(u, (Math.random() - 0.5) * len * 0.34)
+        .addScaledVector(v, (Math.random() - 0.5) * len * 0.34);
+      const mid = start.clone().lerp(end, 0.5).add(randomInSphere(new THREE.Vector3(), jag * 0.85));
+      const bCurve = new THREE.CatmullRomCurve3([start, mid, end]);
+      const branch = new THREE.Mesh(
+        new THREE.TubeGeometry(bCurve, 8, radius * 0.58, 5, false),
+        new THREE.MeshBasicMaterial({ color: new THREE.Color(1.8, 3.8, 8.5), transparent: true, opacity: 0.78, blending: THREE.AdditiveBlending, depthWrite: false }),
+      );
+      group.add(branch);
+    }
+    return group;
+  }
+
+  private bolt(c: CastRequest): void {
+    const power = 0.85 + clamp01(c.power) * 0.45;
+    const hitAt = c.target.clone();
+    const toTarget = hitAt.clone().sub(c.origin).normalize();
+    const start = c.origin.clone().addScaledVector(toTarget, 0.35);
+
+    // Collect up to 3 nearby chain-lightning targets around the impact point!
+    const chainTargets: THREE.Vector3[] = [];
+    const hitProps = new Set<Prop>();
+    const blastR = 5.4 * power;
+
+    this.sfx.lightning(hitAt);
+    this.fx.light(hitAt.clone().add(new THREE.Vector3(0, 1.4, 0)), 0x8be4ff, 420 * power, 0.42, 34);
+    this.fx.light(start, 0x99e8ff, 120, 0.22, 12);
+    this.fx.ring(hitAt.clone().setY(heightAt(hitAt.x, hitAt.z) + 0.18), new THREE.Vector3(0, 1, 0), new THREE.Color(1.4, 3.0, 6.0), 0.4, blastR * 1.8, 0.42, 0.24);
+    this.fx.sigil(hitAt.clone().setY(heightAt(hitAt.x, hitAt.z) + 0.2), new THREE.Color(1.1, 2.5, 5.2), 0.6, blastR * 1.1, 0.45);
+    this.fx.sparks(hitAt, new THREE.Color(1.6, 3.4, 6.5), 65, 16, 0.32, 8);
+    this.fx.dust(hitAt, 3.2, 22, new THREE.Color(0.55, 0.56, 0.62));
+    this.fx.scorch(hitAt, 2.2 * power);
+    this.fx.blast(hitAt.x, hitAt.z, blastR * 1.9, 1.3, 1.2);
+    this.fx.shake(0.52 * power);
+    this.fx.freeze(0.055);
+    this.fx.punch(0.45, 0.72, 0.14, 0.18, 0xc4f0ff);
+
+    // Carve / shatter buildings & stone monoliths right where the bolt strikes!
+    this.breakChunks(hitAt, blastR * 1.25, new THREE.Vector3(2.4, 2.6, 2.4).multiplyScalar(power), 11 * power, 2);
+
+    // Blast nearby props & collect secondary chain lightning jumps.
+    for (const b of this.props.bodiesNear(hitAt, 13.5 * power)) {
+      if (b.kind === 'chunk' || !this.props.isLive(b)) continue;
+      const p = this.props.centreOf(b);
+      const off = p.clone().sub(hitAt);
+      const d = off.length();
+      const dir = off.normalize();
+      dir.y = Math.abs(dir.y) + 0.65;
+      dir.normalize();
+      if (d < blastR) {
+        const dv = dir.multiplyScalar((11 + 14 * (1 - d / blastR)) * power);
+        if (b.kind === 'prop') {
+          const prop = b.ref as Prop;
+          hitProps.add(prop);
+          this.props.shatter(prop, dv, 8 * power, 7);
+        } else {
+          this.props.push(b, dv, 3);
+        }
+      } else if (chainTargets.length < 3 && b.kind === 'prop') {
+        const prop = b.ref as Prop;
+        if (!hitProps.has(prop)) {
+          hitProps.add(prop);
+          chainTargets.push(p.clone());
+          const dv = dir.multiplyScalar(13 * power);
+          this.props.shatter(prop, dv, 7 * power, 6);
+          this.fx.sparks(p, new THREE.Color(1.4, 3.0, 6.2), 28, 12, 0.28, 8);
+          this.fx.light(p, 0x8be4ff, 180, 0.25, 16);
+        }
+      }
+    }
+
+    // Animated flickering 3D lightning geometry (re-jags every 0.045s for 0.30s!).
+    const container = new THREE.Group();
+    this.scene.add(container);
+    const rebuild = (): void => {
+      while (container.children.length) {
+        const ch = container.children.pop()!;
+        ch.traverse((o) => { if (o instanceof THREE.Mesh) { o.geometry.dispose(); (o.material as THREE.Material).dispose(); } });
+      }
+      container.add(this.makeBoltMesh(start, hitAt, 1.25, 0.036, 18));
+      for (const ct of chainTargets) {
+        container.add(this.makeBoltMesh(hitAt, ct, 0.82, 0.024, 12));
+      }
+    };
+    rebuild();
+    let t = 0, nextJag = 0.045;
+    this.active.push({
+      update: (dt) => {
+        t += dt;
+        if (t >= nextJag && t < 0.24) {
+          nextJag += 0.045;
+          rebuild();
+        }
+        const fade = Math.max(0, 1 - Math.max(0, t - 0.16) / 0.16);
+        container.traverse((o) => {
+          if (o instanceof THREE.Mesh && o.material instanceof THREE.MeshBasicMaterial && o.material.transparent) {
+            o.material.opacity = 0.58 * fade;
+          }
+        });
+        container.scale.setScalar(0.95 + fade * 0.05);
+        if (t >= 0.32) {
+          container.traverse((o) => { if (o instanceof THREE.Mesh) { o.geometry.dispose(); (o.material as THREE.Material).dispose(); } });
+          this.scene.remove(container);
+          return false;
+        }
+        return true;
       },
     });
   }

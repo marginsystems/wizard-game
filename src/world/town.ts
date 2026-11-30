@@ -539,6 +539,58 @@ function buildStoneBridge(
   clearGrass(terrain, cx, cz, 5.2, 2.2, rotY);
 }
 
+/** Tall faceted ancient rune monolith with flanking standing stones (Small Magic cover art!). */
+function buildStoneMonolith(
+  kit: Kit,
+  cx: number,
+  cz: number,
+  buildings: Blueprint[],
+  footprints: Footprint[],
+  terrain: Terrain,
+): void {
+  const stone = paintedCell(kit, 'Wall_2m_Stone') ?? paintedCell(kit, 'Wall_2m');
+  if (!stone) return;
+  const col = new THREE.Color().setRGB(0.55, 0.56, 0.60, THREE.SRGBColorSpace);
+  const runeMat = new THREE.MeshStandardMaterial({ color: 0x9be8ff, emissive: 0x4cc6ff, emissiveIntensity: 2.2, roughness: 0.3 });
+
+  const makeStone = (name: string, x: number, z: number, w: number, h: number, d: number, ry: number, tilt: number, glowing: boolean): void => {
+    const g = new THREE.Group();
+    const baseY = heightAt(x, z) - 0.3;
+    g.position.set(x, baseY, z);
+    g.rotation.set(tilt, ry, tilt * 0.5);
+    const shaftH = h * 0.78;
+    const tipH = h * 0.26;
+    const body = new THREE.Mesh(cellGeometry(new THREE.CylinderGeometry(w * 0.44, w * 0.68, shaftH, 6), stone.uv, col), stone.material);
+    body.position.y = shaftH / 2;
+    body.scale.set(1, 1, d / w);
+    body.castShadow = body.receiveShadow = true;
+    const cap = new THREE.Mesh(cellGeometry(new THREE.ConeGeometry(w * 0.44, tipH, 6), stone.uv, col), stone.material);
+    cap.position.y = shaftH + tipH / 2;
+    cap.scale.set(1, 1, d / w);
+    cap.castShadow = cap.receiveShadow = true;
+    g.add(body, cap);
+    if (glowing) {
+      // Carved glowing arcane runes running up the obelisk face!
+      for (let r = 0; r < 3; r++) {
+        const glyph = new THREE.Mesh(new THREE.BoxGeometry(w * (0.48 - r * 0.06), 0.14, d * 0.92), runeMat);
+        glyph.position.y = shaftH * (0.34 + r * 0.22);
+        g.add(glyph);
+      }
+      const spine = new THREE.Mesh(new THREE.BoxGeometry(0.11, shaftH * 0.56, d * 0.95), runeMat);
+      spine.position.y = shaftH * 0.56;
+      g.add(spine);
+    }
+    g.updateMatrixWorld(true);
+    buildings.push({ name, parts: mergeByMaterial(partsOf(g, new THREE.Matrix4())), stuff: 'stone', colour: col.clone() });
+  };
+
+  makeStone('monolith_main', cx, cz, 1.9, 5.2, 1.2, 0.4, 0.04, true);
+  makeStone('monolith_left', cx - 2.6, cz + 1.1, 1.2, 3.1, 0.9, -0.3, -0.09, false);
+  makeStone('monolith_right', cx + 2.4, cz - 0.8, 1.3, 3.4, 0.9, 0.8, 0.08, false);
+  footprints.push({ cx, cz, hw: 4.2, hd: 3.4 });
+  clearGrass(terrain, cx, cz, 3.4, 2.6);
+}
+
 /** A round stone tower with a crenellated top and a pennant, textured with the kit's stone cell. */
 function stoneTower(kit: Kit, x: number, z: number, extras: THREE.Group): { y: number; radius: number } {
   const stone = paintedCell(kit, 'Wall_2m_Stone') ?? paintedCell(kit, 'Wall_2m');
@@ -641,10 +693,11 @@ export function buildTown(kit: Kit, terrain: Terrain, physics: Physics): Town {
   clearGrass(terrain, -20, -24, 3.2, 3.2);
   landmark('Well_Stone', 0, -12, 0, 1, 'breakable');
 
-  // Iconic Small Magic-inspired landmarks: Ancient Stone Ruins Colonnade, Windmill & Stone Bridge.
+  // Iconic Small Magic-inspired landmarks: Ancient Stone Ruins Colonnade, Windmill, Monolith & Stone Bridge.
   buildAncientRuins(kit, 25, -4, -0.42, buildings, footprints, terrain);
   const windmillRotor = buildWindmill(kit, -29, 4, 0.55, buildings, footprints, terrain, extras);
   buildStoneBridge(kit, 38, -23, 0.58, buildings, footprints, terrain);
+  buildStoneMonolith(kit, -13, 15, buildings, footprints, terrain);
 
   const blocked = (x: number, z: number, margin: number): boolean => {
     for (const f of footprints) if (Math.abs(x - f.cx) < f.hw + margin && Math.abs(z - f.cz) < f.hd + margin) return true;

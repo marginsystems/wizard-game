@@ -34,6 +34,7 @@ const SPELL_HEX: Record<SpellKind, number> = {
   push: 0xc295ff,
   meteor: 0xffb838,
   zenith: 0xffe44d,
+  bolt: 0x8be4ff,
 };
 
 interface LocoPair { lower: THREE.AnimationAction; upper: THREE.AnimationAction; weight: number }
@@ -80,6 +81,7 @@ export class Player {
   private bob = 0;
   private lastCameraSubject = this.position.clone();
   private travelLens = 0;
+  private strafeRoll = 0;
   private reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   landKick = 0;
   /** True while rising/hovering to charge Zenith. */
@@ -140,6 +142,7 @@ export class Player {
       push: 'Push_Loop',
       meteor: 'Punch_Cross',
       zenith: 'Spell_Simple_Shoot',
+      bolt: 'Spell_Simple_Shoot',
     };
     for (const [k, name] of Object.entries(castClips) as [CastAnim, string][]) {
       const [, up] = split(clip(name));
@@ -327,7 +330,9 @@ export class Player {
     const moving = wish.lengthSq() > 0.02;
     if (!moving) wish.set(0, 0, 0);
     else if (wish.lengthSq() > 1) wish.normalize();
-    const run = input?.keys.has('ShiftLeft') || input?.keys.has('ShiftRight');
+    const run = input?.keys.has('ShiftLeft') || input?.keys.has('ShiftRight') || this.handMove.forward > 0.88;
+    const strafeInput = (input?.keys.has('KeyD') ? 1 : 0) - (input?.keys.has('KeyA') ? 1 : 0) + this.handMove.strafe;
+    this.strafeRoll = this.reducedMotion.matches ? 0 : damp(this.strafeRoll, -strafeInput * 0.022, 8, dt);
     const speed = this.levitating ? WALK * 1.15 : run ? RUN : WALK;
     const accel = this.grounded ? 14 : this.levitating ? 6 : 3.5;
     this.velocity.x = damp(this.velocity.x, wish.x * speed, accel, dt);
@@ -435,7 +440,7 @@ export class Player {
     const third = pivot.clone().addScaledVector(dir, -d);
 
     camera.position.lerpVectors(third, eye, t).add(shakeOffset);
-    camera.quaternion.setFromEuler(new THREE.Euler(this.pitch + shakeRot.x, this.yaw + shakeRot.y, shakeRot.z, 'YXZ'));
+    camera.quaternion.setFromEuler(new THREE.Euler(this.pitch + shakeRot.x, this.yaw + shakeRot.y, shakeRot.z + this.strafeRoll * t, 'YXZ'));
     // Measure horizontal distance actually covered so a blocked player settles back to rest.
     const distance = Math.hypot(this.position.x - this.lastCameraSubject.x, this.position.z - this.lastCameraSubject.z);
     this.lastCameraSubject.copy(this.position);

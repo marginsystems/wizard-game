@@ -20,6 +20,7 @@ Open http://localhost:8793, pick **Play with hand tracking**, and allow the came
 | Force Push | Push an open palm at the camera: telekinetic shockwave | 3 / E |
 | Meteor | Make a fist and slam it down: digs a crater, throws everything around | 4 / Q |
 | Zenith | Hold a Peace sign ✌ to levitate & summon a blazing sun over a golden sigil, release to hurl | 5 / F / - (hold & release) |
+| Lightning | Horns sign 🤘 (index & pinky) and flick: branching chain lightning bolt | 6 / G / middle click |
 
 WASD to move, Shift to run, Space to jump, V switches first and third person (with stylized first-person wizard staff), R rebuilds the valley and fills the craters, M turns sound on.
 

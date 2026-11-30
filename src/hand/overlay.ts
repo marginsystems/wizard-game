@@ -16,6 +16,7 @@ export const POSE_COLOUR: Record<Pose, string> = {
   point: '#ff7a4d',
   pinch: '#8fd8ff',
   peace: '#ffe066',
+  horns: '#78d5ff',
   other: '#d9e6ff',
 };
 
@@ -25,6 +26,7 @@ const POSE_LABEL: Record<Pose, string> = {
   point: 'Point · Flick Fireball',
   pinch: 'Pinch · Draw Cleave',
   peace: 'Peace · Charge Zenith',
+  horns: 'Horns · Flick Lightning',
   other: 'Hand tracked',
 };
 
@@ -41,7 +43,7 @@ export class CamOverlay {
     this.ctx = canvas.getContext('2d')!;
   }
 
-  draw(frame: HandFrame | null, state: GestureState, now: number, other: HandFrame | null = null, steer: SteerMode = 'idle'): void {
+  draw(frame: HandFrame | null, state: GestureState, now: number, other: HandFrame | null = null, steer: SteerMode = 'idle', steerAnchor: { x: number; y: number } | null = null, steerKnob?: { x: number; y: number }): void {
     const c = this.canvas, g = this.ctx;
     const dpr = Math.min(2, devicePixelRatio);
     const w = c.clientWidth * dpr, h = c.clientHeight * dpr;
@@ -92,6 +94,15 @@ export class CamOverlay {
       g.beginPath();
       for (const [a, b] of BONES) { g.moveTo(...pts[a]!); g.lineTo(...pts[b]!); }
       g.stroke();
+      if (steer === 'grab' && steerAnchor && steerKnob) {
+        const [ax, ay] = map(steerAnchor), [kx, ky] = map(steerKnob);
+        g.strokeStyle = '#9dffb0';
+        g.lineWidth = 2.5 * dpr;
+        g.beginPath(); g.arc(ax, ay, 14 * dpr, 0, Math.PI * 2); g.stroke();
+        g.beginPath(); g.moveTo(ax, ay); g.lineTo(kx, ky); g.stroke();
+        g.fillStyle = '#9dffb0';
+        g.beginPath(); g.arc(kx, ky, 5 * dpr, 0, Math.PI * 2); g.fill();
+      }
     }
     if (frame) {
       const pts = frame.image.map(map);
@@ -104,6 +115,16 @@ export class CamOverlay {
       g.stroke();
       g.fillStyle = '#fff';
       for (const [x, y] of pts) { g.beginPath(); g.arc(x, y, 2.2 * dpr, 0, Math.PI * 2); g.fill(); }
+      if (state.draw) {
+        const [fx, fy] = map(state.draw.from), [tx, ty] = map(state.draw.to);
+        g.strokeStyle = '#8fd8ff';
+        g.lineWidth = 3.2 * dpr;
+        g.shadowColor = '#8fd8ff';
+        g.shadowBlur = 12 * dpr;
+        g.beginPath(); g.moveTo(fx, fy); g.lineTo(tx, ty); g.stroke();
+        g.fillStyle = '#fff';
+        g.beginPath(); g.arc(tx, ty, 5 * dpr, 0, Math.PI * 2); g.fill();
+      }
       if (state.zenithCharge > 0.02) {
         const [px, py] = map(state.palm);
         g.strokeStyle = '#ffe066';

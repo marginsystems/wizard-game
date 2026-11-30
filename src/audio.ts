@@ -346,6 +346,35 @@ export class Sfx {
     this.duckMusic(0.2, 2.2);
   }
 
+  /** Crackling electric lightning snap + rolling thunder clap. */
+  lightning(at?: THREE.Vector3): void {
+    this.play('cleave', { at, minDistanceGain: 0.6, gain: 0.75, rate: 1.42 });
+    this.play('fireballExplode', { at, minDistanceGain: 0.45, gain: 0.75, rate: 1.32, delay: 0.03 });
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    const dg = this.distanceGain(at, 0.45);
+    // Sharp electric crackle burst
+    const src = this.noiseSource();
+    const hp = this.ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.setValueAtTime(2400, t);
+    const g = this.ctx.createGain();
+    this.env(g, t, 0.7 * dg, 0.002, 0.24);
+    src.connect(hp).connect(g).connect(this.sfxBus);
+    src.start(t);
+    src.stop(t + 0.35);
+    // Rising electric harmonic zap
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(1400, t);
+    osc.frequency.exponentialRampToValueAtTime(220, t + 0.16);
+    const og = this.ctx.createGain();
+    this.env(og, t, 0.26 * dg, 0.002, 0.18);
+    osc.connect(og).connect(this.sfxBus);
+    osc.start(t);
+    osc.stop(t + 0.22);
+  }
+
   // ---- Destruction sounds ---------------------------------------------------
 
   /**

@@ -9,6 +9,7 @@ import { createFieldUniforms, createMeadow } from './world/grass.ts';
 import { loadNature, natureTime } from './world/nature.ts';
 import { NATURE_MODELS, scatterNature } from './world/scatter.ts';
 import { createStream } from './world/water.ts';
+import { ValleyLife } from './world/life.ts';
 import { createPost } from './fx/post.ts';
 import { Effects, randomInSphere } from './fx/effects.ts';
 import { Destructibles, placeDestructibles } from './destructibles.ts';
@@ -89,6 +90,8 @@ async function main(): Promise<void> {
   scene.add(createMeadow(terrain.heightTexture, field));
   const stream = createStream(lighting.sunDir, field.uSunColour.value);
   scene.add(stream.mesh);
+  const life = new ValleyLife();
+  scene.add(life.group);
 
   const post = createPost(renderer, scene, camera);
   const fx = new Effects(scene, post, field);
@@ -113,6 +116,8 @@ async function main(): Promise<void> {
   const spells = new Spells(scene, physics, props, chunks, fx, sfx, kit, () => player.collider);
   spells.onCrater = (x, z, r, depth) => ground.addCrater(x, z, r, depth);
   const hud = new Hud();
+  chunks.onBreak = (pieces) => hud.addBreak(pieces, now);
+  chunks.onCollapse = (at, extent) => fx.shakeAt(at, camera.position, Math.min(0.65, extent * 0.085), 55);
   const input = new Input(canvas);
   const tracker = new HandTracker();
   const gestures = new GestureRecognizer();
@@ -270,8 +275,18 @@ async function main(): Promise<void> {
   const smokeCol = new THREE.Color(0.86, 0.88, 0.92);
   let keyZenithHold = 0;
   let keyZenithHeld = false;
+  let windmillShattered = false;
   let chimneyTimer = 0;
   let moteTimer = 0;
+  let stepDustTimer = 0;
+  const CHARGE_COL: Record<SpellKind, THREE.Color> = {
+    cleave: new THREE.Color(0.7, 2.2, 4.0),
+    fireball: new THREE.Color(4.2, 1.7, 0.35),
+    push: new THREE.Color(1.9, 1.1, 3.8),
+    meteor: new THREE.Color(4.0, 2.2, 0.45),
+    zenith: new THREE.Color(5.0, 3.4, 0.6),
+    bolt: new THREE.Color(1.1, 2.8, 5.5),
+  };
   // Adaptive resolution: if frames run long for a second, render fewer pixels; recover when there is headroom.
   let dpr = MAX_DPR, slowFor = 0, fastFor = 0;
   const adaptResolution = (raw: number): void => {
@@ -291,6 +306,7 @@ async function main(): Promise<void> {
     push: 'Open Palm · Push Forward',
     meteor: 'Fist · Slam Down',
     zenith: 'Peace · Charging Zenith',
+    bolt: 'Horns · Flick Lightning',
   };
   const frame = (): void => {
     const tMs = performance.now();
@@ -310,7 +326,12 @@ async function main(): Promise<void> {
     player.handLook.pitch = steer.pitchRate;
     if (playing) {
       if (input.wasPressed('KeyV')) player.toggleView();
-      if (input.wasPressed('KeyR')) { ground.reset(); props.resetAll(); chunks.rebuild(); }
+      if (input.wasPressed('KeyR')) {
+        ground.reset(); props.resetAll(); chunks.rebuild(); windmillShattered = false;
+        sfx.chime(1.25);
+        fx.punch(0.22, 0.35, 0.12, 0.08, 0xb8eeff);
+        hud.banner('Valley Restored', '#8fd8ff');
+      }
       if (input.wasPressed('KeyM')) sfx.toggleMute();
       if (input.wasPressed('KeyJ')) { tracker.swapHand(); pendingGestures.length = 0; showHand(); hud.banner(`${tracker.castingHand} hand`); }
       if (input.wasPressed('KeyH')) {
@@ -321,7 +342,10 @@ async function main(): Promise<void> {
         camWrap.classList.toggle('off', !showCam || !handMode);
         hud.banner(`camera ${({ s: 'small', m: 'medium', l: 'large', off: 'hidden' } as const)[camSize]}`);
       }
-      const keyed: [string, SpellKind][] = [['Digit1', 'cleave'], ['Digit2', 'fireball'], ['Digit3', 'push'], ['Digit4', 'meteor'], ['KeyE', 'push'], ['KeyQ', 'meteor']];
+      const keyed: [string, SpellKind][] = [
+        ['Digit1', 'cleave'], ['Digit2', 'fireball'], ['Digit3', 'push'],
+        ['Digit4', 'meteor'], ['Digit6', 'bolt'], ['KeyE', 'push'], ['KeyQ', 'meteor'], ['KeyG', 'bolt'],
+      ];
       for (const [code, k] of keyed) if (input.wasPressed(code)) cast(k, { x: Math.random() < 0.5 ? 1 : -1, y: (Math.random() - 0.5) * 0.8 }, 0.55);
 
       // Hold 5 / F / Minus to levitate & charge Zenith, release to hurl (or quick-tap for auto buildup).
@@ -349,6 +373,7 @@ async function main(): Promise<void> {
             cast('cleave', len > 4 ? { x: c.dx / len, y: c.dy / len } : { x: 1, y: 0.15 }, Math.min(1, 0.35 + len / 120));
           }
         } else if (c.button === 2) cast('fireball', { x: 0, y: -1 }, 0.6);
+        else if (c.button === 1) cast('bolt', { x: 0, y: 0 }, 0.7);
       }
     } else {
       input.takeClicks();
@@ -414,11 +439,36 @@ async function main(): Promise<void> {
       spells.updateZenithPreview(0, player.position, player.position, dt);
     }
 
-    // Spin windmill sails while the windmill tower stands intact.
+    // Spin windmill sails while intact; snap all 4 sails off into tumbling physics chunks when the tower breaks!
     if (town.windmillRotor) {
       const intact = chunks.hasIntact(town.windmillTowerName);
-      town.windmillRotor.visible = intact;
-      if (intact) town.windmillRotor.rotation.z -= gdt * 0.65;
+      if (intact) {
+        town.windmillRotor.visible = true;
+        windmillShattered = false;
+        town.windmillRotor.rotation.z -= gdt * 0.65;
+      } else if (!windmillShattered) {
+        windmillShattered = true;
+        town.windmillRotor.visible = false;
+        const sailCol = new THREE.Color(0.86, 0.78, 0.62);
+        // Spawn each of the 4 sail arms (children 1..4) as its own tumbling physics chunk!
+        for (let i = 1; i < town.windmillRotor.children.length; i++) {
+          const arm = town.windmillRotor.children[i]!;
+          const vel = new THREE.Vector3((Math.random() - 0.5) * 9, 4 + Math.random() * 5, 3 + Math.random() * 5);
+          const ang = new THREE.Vector3((Math.random() - 0.5) * 6, (Math.random() - 0.5) * 6, (Math.random() - 0.5) * 8);
+          chunks.spawnObject(arm, 'wood', sailCol, vel, ang);
+        }
+      }
+    }
+    life.update(gdt);
+
+    // Subtle footstep dust puffs when sprinting across the meadow!
+    if (player.grounded && player.horizSpeed() > 6.2) {
+      stepDustTimer += gdt;
+      if (stepDustTimer > 0.16) {
+        stepDustTimer = 0;
+        const foot = player.feet().add(new THREE.Vector3((Math.random() - 0.5) * 0.3, 0.08, (Math.random() - 0.5) * 0.3));
+        fx.smoke.spawn({ pos: foot, vel: new THREE.Vector3((Math.random() - 0.5) * 0.9, 0.6, (Math.random() - 0.5) * 0.9), life: 0.75, size: 0.35, sizeEnd: 0.95, colour: new THREE.Color(0.65, 0.58, 0.45), alpha: 0.28, gravity: -0.2, drag: 2.2 });
+      }
     }
 
     // Gentle storybook chimney smoke & sunlit meadow pollen motes.
@@ -477,7 +527,20 @@ async function main(): Promise<void> {
       zenithCharge,
     );
     magicHand.update(handFrame, st.pose, charge, player.firstPerson && handMode, camera, dt);
-    if (magicHand.visible() && charge > 0.45) {
+    if (readySpell && (magicHand.visible() || player.view.value > 0.5) && Math.random() < dt * (24 + charge * 40)) {
+      const emitAt = magicHand.visible()
+        ? (readySpell === 'fireball' || readySpell === 'bolt' ? magicHand.tipWorld(8) : magicHand.palmWorld())
+        : fpStaff.tipWorld();
+      fx.glow.spawn({
+        pos: emitAt.clone().add(randomInSphere(new THREE.Vector3(), 0.04)),
+        vel: randomInSphere(new THREE.Vector3(), 0.35).add(new THREE.Vector3(0, 0.25, 0)),
+        life: 0.28 + Math.random() * 0.18,
+        size: 0.045 + charge * 0.04,
+        sizeEnd: 0,
+        colour: CHARGE_COL[readySpell],
+        drag: 2.2,
+      });
+    } else if (magicHand.visible() && charge > 0.45) {
       const tip = magicHand.tipWorld(8);
       fx.glow.spawn({ pos: tip, vel: randomInSphere(new THREE.Vector3(), 0.4), life: 0.3, size: 0.04, sizeEnd: 0, colour: sparkle, drag: 2 });
     }
@@ -490,7 +553,7 @@ async function main(): Promise<void> {
           : null;
     hud.setPoseFeedback(readySpell, zenithCharge > 0.02 ? zenithCharge : drawingCut ? 1 : 0, cue);
     overlay.otherHand = tracker.otherHandVisible;
-    if (handMode && showCam) overlay.draw(handFrame, st, tMs, tracker.other, steer.mode);
+    if (handMode && showCam) overlay.draw(handFrame, st, tMs, tracker.other, steer.mode, steer.anchor, steer.knob);
     hud.update(now);
 
     fx.glow.setViewportHeight(renderer.domElement.height);

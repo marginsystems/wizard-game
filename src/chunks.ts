@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { RAPIER, type Body, type Physics } from './physics.ts';
-import { type Part, boundsOf, freshCutMaterial, hullPoints, isCard, meshOfParts, restingCutMaterial, shardMaterial, shatterParts, splitParts, vertexCount } from './slice.ts';
+import { type Part, boundsOf, freshCutMaterial, hullPoints, isCard, meshOfParts, partsOf, restingCutMaterial, shardMaterial, shatterParts, splitParts, vertexCount } from './slice.ts';
 import type { Effects } from './fx/effects.ts';
 import type { Sfx } from './audio.ts';
 import { heightAt } from './world/terrain.ts';
@@ -79,6 +79,10 @@ interface Snap { t: THREE.Vector3; lv: THREE.Vector3; av: THREE.Vector3; fixed: 
 export class Chunks {
   readonly group = new THREE.Group();
   readonly list: Chunk[] = [];
+  /** Optional hook fired whenever chunks are cut/shattered (for destruction combo feedback). */
+  onBreak: ((pieces: number, at: THREE.Vector3) => void) | null = null;
+  /** Optional hook fired when a heavy chunk slams into the ground (for camera rumble). */
+  onCollapse: ((at: THREE.Vector3, extent: number) => void) | null = null;
   private byBody = new Map<Body, Chunk>();
   private time = 0;
   private blueprints: Blueprint[] = [];
@@ -178,7 +182,13 @@ export class Chunks {
     return chunk;
   }
 
-  /** Too many loose pieces: the oldest small ones start fading. */
+  /** Turn a live scene Object3D (e.g. windmill sails) into a tumbling dynamic physics chunk. */
+  spawnObject(obj: THREE.Object3D, stuff: Stuff, colour: THREE.Color, vel: THREE.Vector3, angvel: THREE.Vector3): Chunk | null {
+    obj.updateMatrixWorld(true);
+    const parts = partsOf(obj, new THREE.Matrix4());
+    if (parts.length === 0) return null;
+    return this.spawn(parts, new THREE.Matrix4(), { fixed: false, stuff, colour, owner: 'building', vel, angvel, life: 12 });
+  }
   private cap(): void {
     let dynamic = 0;
     for (const c of this.list) if (!c.fixed && c.fading < 0) dynamic++;
@@ -322,6 +332,7 @@ export class Chunks {
       if (s % 2 === 0) this.fx.dust(pt, Math.min(3.2, c.extent * 0.2), 6, this.dustColour(c));
     }
     this.crack(c.stuff, 1.0, at);
+    this.onBreak?.(out.length, at);
     if (c.fixed) this.dropUnsupportedAbove(centreOfMass, Math.max(4.4, c.radius * 1.4), dv);
     return out;
   }
@@ -366,6 +377,7 @@ export class Chunks {
     this.fx.chips(sn.t, c.colour, 20, 6 + burst * 0.5);
     this.fx.dust(sn.t, Math.min(5, c.extent * 0.35), 14, this.dustColour(c));
     this.crack(c.stuff, 1, sn.t);
+    this.onBreak?.(out.length, sn.t);
     return out;
   }
 
@@ -427,6 +439,7 @@ export class Chunks {
     this.fx.chips(at, c.colour, 40, 8 + burst * 0.4);
     this.fx.dust(at, Math.min(6, half.length()), 24, this.dustColour(c));
     this.crack(c.stuff, 1, at);
+    this.onBreak?.(out.length, at);
     if (c.fixed) this.dropUnsupportedAbove(at, Math.max(4.5, half.length() * 1.5), dv);
     return out;
   }
@@ -523,18 +536,28 @@ export class Chunks {
         c.fading = 0;
         continue;
       }
-      // Big pieces that slam into something crumble (a felled tree crown lands whole).
+      // Big pieces that slam into something crumble with heavy ground dust & camera rumble!
       const v = rb.linvel();
       const speed = Math.hypot(v.x, v.y, v.z);
-      if (c.extent > 2.2 && c.gen < 4 && this.time - c.born > 0.2 && c.lastSpeed - speed > 8.5 && this.breaksThisFrame < 1 && !c.parts.some((p) => isCard(p.material))) {
+      if (c.extent > 2.2 && c.gen < 4 && this.time - c.born > 0.2 && c.lastSpeed - speed > 8.0 && this.breaksThisFrame < 1 && !c.parts.some((p) => isCard(p.material))) {
         this.breaksThisFrame++;
         const at = this.centre(c);
-        this.fx.shake(Math.min(0.5, c.extent * 0.05));
-        this.shatter(c, at.clone().setY(at.y - c.extent * 0.3), Math.min(9, Math.max(3, Math.round(c.extent * 0.9))), new THREE.Vector3(v.x, v.y, v.z).multiplyScalar(0.25), 3.5);
+        const groundY = heightAt(at.x, at.z);
+        this.fx.ring(new THREE.Vector3(at.x, groundY + 0.16, at.z), up, new THREE.Color(1.0, 0.92, 0.78), 0.5, Math.min(9, c.extent * 1.3), 0.55, 0.24);
+        this.fx.blast(at.x, at.z, Math.min(10, c.extent * 1.6), 0.9, 1.1);
+        this.onCollapse?.(at, c.extent);
+        this.shatter(c, at.clone().setY(at.y - c.extent * 0.3), Math.min(9, Math.max(3, Math.round(c.extent * 0.9))), new THREE.Vector3(v.x, v.y, v.z).multiplyScalar(0.25), 3.8);
         continue;
       }
-      // Pieces landing hard clatter.
-      if (c.lastSpeed - speed > 4 && c.lastSpeed > 5) this.sfx.debris(this.centre(c), Math.min(1, (c.lastSpeed - speed) / 10), 0, c.stuff);
+      // Pieces landing hard clatter and puff ground dust.
+      if (c.lastSpeed - speed > 4 && c.lastSpeed > 5) {
+        const at = this.centre(c);
+        this.sfx.debris(at, Math.min(1, (c.lastSpeed - speed) / 10), 0, c.stuff);
+        if (c.extent > 1.8) {
+          this.fx.dust(at.clone().setY(heightAt(at.x, at.z) + 0.2), Math.min(3.5, c.extent * 0.4), 7, this.dustColour(c));
+          this.onCollapse?.(at, c.extent * 0.5);
+        }
+      }
       c.lastSpeed = speed;
     }
   }

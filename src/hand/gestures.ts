@@ -12,10 +12,11 @@ import type { HandFrame } from './tracker.ts';
  *   open palm pushed at camera     -> Force Push
  *   fist slammed downward          -> Meteor
  *   peace sign (V) held & released -> Zenith (levitate & hurl a blazing sun!)
+ *   horns sign (index+pinky) flick -> Lightning (branching chain bolt!)
  */
 
-export type Pose = 'open' | 'fist' | 'point' | 'pinch' | 'peace' | 'other';
-export type SpellKind = 'cleave' | 'fireball' | 'push' | 'meteor' | 'zenith';
+export type Pose = 'open' | 'fist' | 'point' | 'pinch' | 'peace' | 'horns' | 'other';
+export type SpellKind = 'cleave' | 'fireball' | 'push' | 'meteor' | 'zenith' | 'bolt';
 
 export interface GestureEvent {
   spell: SpellKind;
@@ -134,12 +135,14 @@ export function classifyPose(w: P3[]): Pose {
   const ring = isExtended(w, 13, 14, 15, 16);
   const pinky = isExtended(w, 17, 18, 19, 20);
   const count = +index + +middle + +ring + +pinky;
+  const middleCurled = isCurled(w, 9, 10, 11, 12);
   const ringCurled = isCurled(w, 13, 14, 15, 16);
   const pinkyCurled = isCurled(w, 17, 18, 19, 20);
 
   if (pinchRatio(w) < PINCH_ON && (middle || ring)) return 'pinch';
   if (count >= 4) return 'open';
   if (count === 0) return 'fist';
+  if (index && pinky && middleCurled && ringCurled) return 'horns';
   if (index && middle && ringCurled && pinkyCurled) return 'peace';
   if (index && !middle && ringCurled && pinkyCurled) return 'point';
   return 'other';
@@ -151,6 +154,7 @@ function spellForPose(pose: Pose, drawing: boolean): SpellKind | null {
   if (pose === 'open') return 'push';
   if (pose === 'fist') return 'meteor';
   if (pose === 'peace') return 'zenith';
+  if (pose === 'horns') return 'bolt';
   return null;
 }
 
@@ -297,13 +301,17 @@ export class GestureRecognizer {
     if (held === 'fist' && vy > THRESHOLDS.slamSpeed && vy > Math.abs(vx) * 0.75) {
       return fire('meteor', (vy - THRESHOLDS.slamSpeed) / 9);
     }
-    // Open palm pushed forward -> Force Push
-    if (held === 'open' && growth > THRESHOLDS.pushGrowth && speed < THRESHOLDS.cleaveSpeed * 0.85) {
-      return fire('push', (growth - THRESHOLDS.pushGrowth) / 3.5);
+    // Open palm pushed forward -> Force Push (require low sideways drift so waving doesn't misfire)
+    if (held === 'open' && growth > THRESHOLDS.pushGrowth && speed < 6.8) {
+      return fire('push', (growth - THRESHOLDS.pushGrowth) / 3.2);
     }
     // Index finger point + quick flick/thrust -> Fireball
-    if (held === 'point' && (speed > THRESHOLDS.flickSpeed || growth > THRESHOLDS.pushGrowth * 0.75)) {
-      return fire('fireball', Math.max((speed - THRESHOLDS.flickSpeed) / 8, (growth - THRESHOLDS.pushGrowth * 0.75) / 3));
+    if (held === 'point' && (speed > THRESHOLDS.flickSpeed || growth > THRESHOLDS.pushGrowth * 0.72)) {
+      return fire('fireball', Math.max((speed - THRESHOLDS.flickSpeed) / 8, (growth - THRESHOLDS.pushGrowth * 0.72) / 3));
+    }
+    // Horns sign (index + pinky) + flick/thrust -> Arcane Lightning Bolt!
+    if (held === 'horns' && (speed > 4.2 || growth > THRESHOLDS.pushGrowth * 0.68)) {
+      return fire('bolt', Math.max((speed - 4.2) / 7, (growth - THRESHOLDS.pushGrowth * 0.68) / 2.8));
     }
     // Fast deliberate open-hand sideways slash -> quick Cleave
     if (held === 'open' && speed > THRESHOLDS.cleaveSpeed && Math.abs(vx) > Math.abs(vy) * 0.55) {
