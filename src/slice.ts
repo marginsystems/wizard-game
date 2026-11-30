@@ -240,57 +240,113 @@ function clipGeometry(g: THREE.BufferGeometry, plane: THREE.Plane, segs: Segment
   return [build(true), build(false)];
 }
 
-/** Caps over each connected loop of cut segments (convex hull per loop). */
+/**
+ * Caps over the cross-section the cut segments outline. Segments are welded
+ * into closed loops; loops nested inside others are holes (a cut through a
+ * hollow house gives a ring of wall, not a lid), and each outline with its
+ * holes is triangulated with earcut. Open chains (from meshes that are not
+ * closed) get no cap.
+ */
 function capGeometries(segs: Segments, plane: THREE.Plane): [THREE.BufferGeometry | null, THREE.BufferGeometry | null] {
   const nSeg = segs.length / 6;
   if (nSeg === 0) return [null, null];
   const Q = 200; // 5 mm weld grid
   const keyOf = (i: number): string => `${Math.round(segs[i]! * Q)},${Math.round(segs[i + 1]! * Q)},${Math.round(segs[i + 2]! * Q)}`;
   const ids = new Map<string, number>();
-  const parent: number[] = [];
   const pts: number[] = [];
   const idOf = (i: number): number => {
     const k = keyOf(i);
     let id = ids.get(k);
-    if (id === undefined) { id = parent.length; ids.set(k, id); parent.push(id); pts.push(segs[i]!, segs[i + 1]!, segs[i + 2]!); }
+    if (id === undefined) { id = pts.length / 3; ids.set(k, id); pts.push(segs[i]!, segs[i + 1]!, segs[i + 2]!); }
     return id;
   };
-  const find = (x: number): number => { while (parent[x] !== x) { parent[x] = parent[parent[x]!]!; x = parent[x]!; } return x; };
+  // Undirected edge graph between welded points.
+  const adj = new Map<number, number[]>();
+  const edges = new Set<string>();
   for (let s = 0; s < nSeg; s++) {
-    const a = find(idOf(s * 6)), b = find(idOf(s * 6 + 3));
-    if (a !== b) parent[a] = b;
+    const a = idOf(s * 6), b = idOf(s * 6 + 3);
+    if (a === b) continue;
+    const ek = a < b ? `${a},${b}` : `${b},${a}`;
+    if (edges.has(ek)) continue;
+    edges.add(ek);
+    (adj.get(a) ?? adj.set(a, []).get(a)!).push(b);
+    (adj.get(b) ?? adj.set(b, []).get(b)!).push(a);
   }
-  const comps = new Map<number, number[]>();
-  for (let i = 0; i < parent.length; i++) {
-    const r = find(i);
-    const l = comps.get(r);
-    if (l) l.push(i); else comps.set(r, [i]);
+  // Walk closed loops.
+  const used = new Set<string>();
+  const loops: number[][] = [];
+  for (const ek of edges) {
+    if (used.has(ek)) continue;
+    const [s0, s1] = ek.split(',').map(Number) as [number, number];
+    used.add(ek);
+    const loop = [s0, s1];
+    let prev = s0, cur = s1;
+    for (let guard = 0; guard < edges.size; guard++) {
+      if (cur === s0) break;
+      let next = -1;
+      for (const nb of adj.get(cur) ?? []) {
+        const k = cur < nb ? `${cur},${nb}` : `${nb},${cur}`;
+        if (nb === prev || used.has(k)) continue;
+        next = nb; used.add(k); break;
+      }
+      if (next < 0) break;
+      loop.push(next);
+      prev = cur; cur = next;
+    }
+    if (cur === s0 && loop.length >= 4) { loop.pop(); loops.push(loop); }
   }
+  if (loops.length === 0) return [null, null];
+
   const n = plane.normal;
   const u = new THREE.Vector3(), v = new THREE.Vector3();
   u.copy(Math.abs(n.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0)).cross(n).normalize();
   v.crossVectors(n, u);
-  const posA: number[] = [], posB: number[] = [], uvs: number[] = [];
   const p = new THREE.Vector3();
-  for (const list of comps.values()) {
-    if (list.length < 3) continue;
-    const pts2 = list.map((i) => {
-      p.set(pts[i * 3]!, pts[i * 3 + 1]!, pts[i * 3 + 2]!);
-      return { x: p.dot(u), y: p.dot(v), i };
-    });
-    const hull = convexHull2(pts2);
-    if (hull.length < 3) continue;
+  const flat = (i: number): THREE.Vector2 => {
+    p.set(pts[i * 3]!, pts[i * 3 + 1]!, pts[i * 3 + 2]!);
+    return new THREE.Vector2(p.dot(u), p.dot(v));
+  };
+  const rings = loops.map((ids2) => {
+    const ring = ids2.map(flat);
     let area = 0;
-    for (let k = 0; k < hull.length; k++) { const a = hull[k]!, b = hull[(k + 1) % hull.length]!; area += a.x * b.y - b.x * a.y; }
-    if (Math.abs(area) * 0.5 < 4e-4) continue;
-    for (let k = 1; k + 1 < hull.length; k++) {
-      const tri = [hull[0]!, hull[k]!, hull[k + 1]!];
-      // Hull is counter-clockwise around +n: that faces piece B (the negative side) outward.
-      for (const q of tri) posB.push(pts[q.i * 3]!, pts[q.i * 3 + 1]!, pts[q.i * 3 + 2]!);
-      for (const q of [tri[0]!, tri[2]!, tri[1]!]) { posA.push(pts[q.i * 3]!, pts[q.i * 3 + 1]!, pts[q.i * 3 + 2]!); }
-      for (const q of tri) uvs.push(q.x / 1.75, q.y / 1.75);
+    for (let k = 0; k < ring.length; k++) { const a = ring[k]!, b = ring[(k + 1) % ring.length]!; area += a.x * b.y - b.x * a.y; }
+    return { ids: ids2, ring, area: Math.abs(area) * 0.5 };
+  }).filter((r) => r.area >= 4e-4);
+  const inside = (q: THREE.Vector2, ring: THREE.Vector2[]): boolean => {
+    let c = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const a = ring[i]!, b = ring[j]!;
+      if ((a.y > q.y) !== (b.y > q.y) && q.x < ((b.x - a.x) * (q.y - a.y)) / (b.y - a.y) + a.x) c = !c;
     }
-  }
+    return c;
+  };
+  // Nesting depth: even = outline, odd = hole in the smallest loop around it.
+  const parentOf = rings.map((r, i) => {
+    let best = -1, depth = 0;
+    for (let j = 0; j < rings.length; j++) {
+      if (j === i || rings[j]!.area <= r.area || !inside(r.ring[0]!, rings[j]!.ring)) continue;
+      depth++;
+      if (best < 0 || rings[j]!.area < rings[best]!.area) best = j;
+    }
+    return { best, hole: depth % 2 === 1 };
+  });
+  const posA: number[] = [], posB: number[] = [], uvs: number[] = [];
+  rings.forEach((r, i) => {
+    if (parentOf[i]!.hole) return;
+    const holes = rings.filter((_, j) => parentOf[j]!.hole && parentOf[j]!.best === i);
+    const ids2 = [...r.ids, ...holes.flatMap((h) => h.ids)];
+    const all = [...r.ring, ...holes.flatMap((h) => h.ring)];
+    const tris = THREE.ShapeUtils.triangulateShape(r.ring.map((q) => q.clone()), holes.map((h) => h.ring.map((q) => q.clone())));
+    for (const t of tris) {
+      let [a, b, c] = t as [number, number, number];
+      const pa = all[a]!, pb = all[b]!, pc = all[c]!;
+      // Counter-clockwise around +n faces piece B (the negative side) outward.
+      if ((pb.x - pa.x) * (pc.y - pa.y) - (pb.y - pa.y) * (pc.x - pa.x) < 0) [b, c] = [c, b];
+      for (const k of [a, b, c]) posB.push(pts[ids2[k]! * 3]!, pts[ids2[k]! * 3 + 1]!, pts[ids2[k]! * 3 + 2]!);
+      for (const k of [a, c, b]) posA.push(pts[ids2[k]! * 3]!, pts[ids2[k]! * 3 + 1]!, pts[ids2[k]! * 3 + 2]!);
+      for (const k of [a, b, c]) uvs.push(all[k]!.x / 1.75, all[k]!.y / 1.75);
+    }
+  });
   if (posA.length === 0) return [null, null];
   const make = (pos: number[], normal: THREE.Vector3): THREE.BufferGeometry => {
     const g = new THREE.BufferGeometry();
@@ -303,17 +359,6 @@ function capGeometries(segs: Segments, plane: THREE.Plane): [THREE.BufferGeometr
     return g;
   };
   return [make(posA, n.clone().negate()), make(posB, n.clone())];
-}
-
-function convexHull2<T extends { x: number; y: number }>(points: T[]): T[] {
-  const p = [...points].sort((a, b) => a.x - b.x || a.y - b.y);
-  if (p.length < 3) return p;
-  const cross = (o: T, a: T, b: T): number => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
-  const lower: T[] = [], upper: T[] = [];
-  for (const q of p) { while (lower.length >= 2 && cross(lower[lower.length - 2]!, lower[lower.length - 1]!, q) <= 1e-9) lower.pop(); lower.push(q); }
-  for (let i = p.length - 1; i >= 0; i--) { const q = p[i]!; while (upper.length >= 2 && cross(upper[upper.length - 2]!, upper[upper.length - 1]!, q) <= 1e-9) upper.pop(); upper.push(q); }
-  upper.pop(); lower.pop();
-  return lower.concat(upper);
 }
 
 /**
