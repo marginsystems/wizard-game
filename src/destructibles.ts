@@ -176,6 +176,7 @@ export class Destructibles {
     this.retire(p);
     for (const parts of pieces) this.spawnShard(p.template, parts, matrix, rot, centre, base, burst);
     this.impactFx(p, Math.min(1, dv.length() / 18));
+    this.sfx.breakBuilding(p.template.material, Math.min(1, dv.length() / 18), p.object.position);
   }
 
   /** Cut a prop in two along a world plane; halves fly apart along the plane normal. */
@@ -194,6 +195,7 @@ export class Destructibles {
     const n = plane.normal;
     this.spawnShard(p.template, a, matrix, rot, null, base.clone().addScaledVector(n, apart), 0.4, 8);
     this.spawnShard(p.template, b, matrix, rot, null, base.clone().addScaledVector(n, -apart), 0.4, 8);
+    this.sfx.slashHit(p.template.material, p.object.position);
     this.impactFx(p, 0.7);
   }
 

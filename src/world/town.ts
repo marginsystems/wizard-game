@@ -213,7 +213,7 @@ function gableRoof(kit: Kit, h: House, wallTopY: number, extras: THREE.Group): n
 }
 
 /** A round stone tower with a crenellated top and a pennant, textured with the kit's stone cell. */
-function stoneTower(kit: Kit, x: number, z: number, extras: THREE.Group, physics: Physics): { y: number; radius: number } {
+function stoneTower(kit: Kit, x: number, z: number, extras: THREE.Group): { y: number; radius: number } {
   const stone = paintedCell(kit, 'Wall_2m_Stone') ?? paintedCell(kit, 'Wall_2m');
   const radius = 3, height = 13;
   let y = Infinity;
@@ -252,7 +252,6 @@ function stoneTower(kit: Kit, x: number, z: number, extras: THREE.Group, physics
   flag.position.set(x + 0.75, y + height + 3.95, z);
   flag.castShadow = true;
   extras.add(flag);
-  physics.addStaticCylinder(x, y + height / 2 + 1, z, height / 2 + 1.5, radius * 1.05);
   return { y, radius };
 }
 
@@ -286,23 +285,30 @@ export function buildTown(kit: Kit, terrain: Terrain, physics: Physics): Town {
   }
 
   // The stone tower behind the cottage, and a well: static landmarks.
-  const landmark = (name: string, x: number, z: number, ry: number, scale = 1, collider: 'box' | 'cyl' = 'box'): void => {
+  const landmark = (name: string, x: number, z: number, ry: number, scale = 1, collider: 'box' | 'cyl' | 'breakable' = 'box'): void => {
     const b = pieceBox(kit, name);
     const size = b.getSize(new THREE.Vector3()).multiplyScalar(scale);
     const centre = b.getCenter(new THREE.Vector3()).multiplyScalar(scale);
     let y = Infinity;
     for (const dx of [-0.5, 0.5]) for (const dz of [-0.5, 0.5]) y = Math.min(y, heightAt(x + dx * size.x, z + dz * size.z));
     y -= 0.05;
-    inst.place(name, x, y, z, ry, scale);
-    if (collider === 'cyl') physics.addStaticCylinder(x + centre.x, y + centre.y, z + centre.z, size.y / 2, Math.max(size.x, size.z) / 2 * 0.9);
+    if (collider === 'breakable') {
+      const col = new KitCollector(kit);
+      col.place(name, x, y, z, ry, scale);
+      blueprint(name, col, null, true);
+    } else inst.place(name, x, y, z, ry, scale);
+    if (collider === 'breakable') { /* the chunk brings its own hull collider */ } else if (collider === 'cyl') physics.addStaticCylinder(x + centre.x, y + centre.y, z + centre.z, size.y / 2, Math.max(size.x, size.z) / 2 * 0.9);
     else physics.addStaticBox(x + centre.x, y + centre.y, z + centre.z, size.x / 2 * 0.9, size.y / 2, size.z / 2 * 0.9, ry);
     footprints.push({ cx: x, cz: z, hw: size.x / 2 + 0.8, hd: size.z / 2 + 0.8 });
     clearGrass(terrain, x, z, size.x / 2 * 0.8, size.z / 2 * 0.8, ry);
   };
-  stoneTower(kit, -20, -24, extras, physics);
+  // The stone tower and the well break like the houses: each is one cuttable mesh with a hull collider.
+  const tower = new THREE.Group();
+  stoneTower(kit, -20, -24, tower);
+  blueprint('stone tower', new KitCollector(kit), tower, true);
   footprints.push({ cx: -20, cz: -24, hw: 4.2, hd: 4.2 });
   clearGrass(terrain, -20, -24, 3.2, 3.2);
-  landmark('Well_Stone', 0, -12, 0, 1, 'cyl');
+  landmark('Well_Stone', 0, -12, 0, 1, 'breakable');
 
   const blocked = (x: number, z: number, margin: number): boolean => {
     for (const f of footprints) if (Math.abs(x - f.cx) < f.hw + margin && Math.abs(z - f.cz) < f.hd + margin) return true;

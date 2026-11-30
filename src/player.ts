@@ -32,6 +32,10 @@ export class Player {
   readonly position = new THREE.Vector3(SPAWN_X, heightAt(SPAWN_X, SPAWN_Z) + 1.2, SPAWN_Z);
   readonly velocity = new THREE.Vector3();
   yaw = 0;
+  /** Movement from the hand (strafe right, forward), each -1..1. */
+  handMove = { strafe: 0, forward: 0 };
+  /** View turn rates from the hand, rad/s (yaw left, pitch up). */
+  handLook = { yaw: 0, pitch: 0 };
   pitch = -0.08;
   grounded = false;
   /** 0 = third person, 1 = first person. */
@@ -237,9 +241,14 @@ export class Player {
       if (input.keys.has('KeyS')) wish.sub(f);
       if (input.keys.has('KeyD')) wish.add(r);
       if (input.keys.has('KeyA')) wish.sub(r);
+      this.yaw += this.handLook.yaw * dt;
+      this.pitch = clamp(this.pitch + this.handLook.pitch * dt, -1.25, 1.1);
+      wish.addScaledVector(f, this.handMove.forward).addScaledVector(r, this.handMove.strafe);
     }
-    const moving = wish.lengthSq() > 0;
-    if (moving) wish.normalize();
+    // Hand steering eases in and out, so tiny leftovers do not count as walking.
+    const moving = wish.lengthSq() > 0.02;
+    if (!moving) wish.set(0, 0, 0);
+    else if (wish.lengthSq() > 1) wish.normalize();
     const run = input?.keys.has('ShiftLeft') || input?.keys.has('ShiftRight');
     const speed = run ? RUN : WALK;
     const accel = this.grounded ? 14 : 3;

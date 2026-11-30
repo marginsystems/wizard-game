@@ -458,6 +458,8 @@ export class Chunks {
         this.shatter(c, at.clone().setY(at.y - c.extent * 0.3), Math.min(9, Math.max(3, Math.round(c.extent * 0.9))), new THREE.Vector3(v.x, v.y, v.z).multiplyScalar(0.25), 3.5);
         continue;
       }
+      // Pieces landing hard clatter.
+      if (c.lastSpeed - speed > 4 && c.lastSpeed > 5) this.sfx.debris(this.centre(c), Math.min(1, (c.lastSpeed - speed) / 10), 0, c.stuff);
       c.lastSpeed = speed;
     }
   }

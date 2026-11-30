@@ -1,5 +1,6 @@
 import type { HandFrame } from './tracker.ts';
 import type { GestureState, Pose } from './gestures.ts';
+import type { SteerMode } from './steer.ts';
 
 const BONES: [number, number][] = [
   [0, 1], [1, 2], [2, 3], [3, 4],
@@ -38,7 +39,7 @@ export class CamOverlay {
     this.ctx = canvas.getContext('2d')!;
   }
 
-  draw(frame: HandFrame | null, state: GestureState, now: number): void {
+  draw(frame: HandFrame | null, state: GestureState, now: number, other: HandFrame | null = null, steer: SteerMode = 'idle'): void {
     const c = this.canvas, g = this.ctx;
     const dpr = Math.min(2, devicePixelRatio);
     const w = c.clientWidth * dpr, h = c.clientHeight * dpr;
@@ -80,6 +81,16 @@ export class CamOverlay {
       }
       g.globalAlpha = 1;
     }
+    if (other) {
+      // The movement hand, quieter than the casting hand.
+      const steerColour = steer === 'move' ? '#9dffb0' : steer === 'look' ? '#ffe28a' : 'rgba(220, 230, 255, 0.55)';
+      const pts = other.image.map(map);
+      g.strokeStyle = steerColour;
+      g.lineWidth = 1.6 * dpr;
+      g.beginPath();
+      for (const [a, b] of BONES) { g.moveTo(...pts[a]!); g.lineTo(...pts[b]!); }
+      g.stroke();
+    }
     if (frame) {
       const pts = frame.image.map(map);
       g.strokeStyle = colour;
@@ -93,7 +104,8 @@ export class CamOverlay {
       for (const [x, y] of pts) { g.beginPath(); g.arc(x, y, 2.2 * dpr, 0, Math.PI * 2); g.fill(); }
     }
     g.restore();
-    const text = frame ? `${POSE_LABEL[state.pose]}${state.armed ? '' : ' · cast'}` : this.otherHand ? `Show your ${this.hand} hand · J swaps` : 'No hand';
+    const cast = frame ? `${POSE_LABEL[state.pose]}${state.armed ? '' : ' · cast'}` : this.otherHand ? `Show your ${this.hand} hand · J swaps` : 'No hand';
+    const text = steer === 'move' ? `${cast} · walking` : steer === 'look' ? `${cast} · looking` : cast;
     if (this.label.textContent !== text) this.label.textContent = text;
     this.label.style.color = frame ? colour : '';
   }

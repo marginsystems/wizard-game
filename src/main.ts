@@ -22,6 +22,7 @@ import { Sfx } from './audio.ts';
 import { HandTracker, type HandFrame } from './hand/tracker.ts';
 import { GestureRecognizer, type GestureEvent, type SpellKind } from './hand/gestures.ts';
 import { CamOverlay } from './hand/overlay.ts';
+import { HandSteer } from './hand/steer.ts';
 import { MagicHand } from './magic-hand.ts';
 import { playGesture } from './hand/synthetic.ts';
 import { installUiSprings } from './util.ts';
@@ -116,6 +117,7 @@ async function main(): Promise<void> {
   const gestures = new GestureRecognizer();
   const overlay = new CamOverlay($<HTMLCanvasElement>('cam'), $('cam-label'), tracker.video);
   const magicHand = new MagicHand(camera);
+  const steer = new HandSteer();
   const pendingGestures: GestureEvent[] = [];
   let handFrame: HandFrame | null = null;
   tracker.onFrame((f) => {
@@ -141,6 +143,7 @@ async function main(): Promise<void> {
   camWrap.classList.add('off');
   const begin = async (withHand: boolean): Promise<void> => {
     sfx.unlock();
+    sfx.chime();
     input.lock();
     playing = true;
     menu.classList.add('hidden');
@@ -234,6 +237,8 @@ async function main(): Promise<void> {
     player, camera, props, chunks, spells, ground, gestures, renderer, scene, post, fx,
     slash: (x: number, y: number, dx: number, dy: number) => cast('cleave', { x: dx, y: dy }, 0.6, { x, y }),
     look: (yaw: number, pitch: number) => { player.yaw = yaw; player.pitch = pitch; },
+    steer,
+    tracker,
     teleport: (x: number, z: number) => { player.position.set(x, heightAt(x, z) + 1.5, z); },
     start: (hand: boolean) => begin(hand),
   };
@@ -269,6 +274,12 @@ async function main(): Promise<void> {
     now += dt;
 
     tracker.poll();
+    if (playing && handMode) steer.update(tracker.other, performance.now(), dt);
+    else if (steer.mode !== 'idle' || steer.forward || steer.yawRate) steer.reset();
+    player.handMove.strafe = steer.strafe;
+    player.handMove.forward = steer.forward;
+    player.handLook.yaw = steer.yawRate;
+    player.handLook.pitch = steer.pitchRate;
     if (playing) {
       if (input.wasPressed('KeyV')) player.toggleView();
       if (input.wasPressed('KeyR')) { ground.reset(); props.resetAll(); chunks.rebuild(); }
@@ -313,7 +324,7 @@ async function main(): Promise<void> {
       fx.glow.spawn({ pos: tip, vel: randomInSphere(new THREE.Vector3(), 0.4), life: 0.3, size: 0.04, sizeEnd: 0, colour: sparkle, drag: 2 });
     }
     overlay.otherHand = tracker.otherHandVisible;
-    if (handMode && showCam) overlay.draw(handFrame, st, performance.now());
+    if (handMode && showCam) overlay.draw(handFrame, st, performance.now(), tracker.other, steer.mode);
     hud.update(now);
 
     fx.glow.setViewportHeight(renderer.domElement.height);

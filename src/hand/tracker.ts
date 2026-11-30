@@ -36,6 +36,8 @@ export class HandTracker {
   followLabel: 'Left' | 'Right' = 'Left';
   /** Seen this frame but ignored (the other hand), for the overlay label. */
   otherHandVisible = false;
+  /** The other (movement) hand, mirrored like `latest`; null when not seen. */
+  other: HandFrame | null = null;
 
   constructor() {
     this.video = document.createElement('video');
@@ -122,6 +124,17 @@ export class HandTracker {
       if (res.handedness[i]?.[0]?.categoryName === this.followLabel) { pick = i; break; }
     }
     this.otherHandVisible = res.landmarks.length > 0 && pick < 0;
+    // The movement hand: any other hand in the frame (MediaPipe sometimes gives
+    // both hands the same label, so it is simply the one we did not pick).
+    let otherIdx = -1;
+    for (let i = 0; i < res.landmarks.length; i++) if (i !== pick) { otherIdx = i; break; }
+    const oImg = otherIdx >= 0 ? res.landmarks[otherIdx] as NormalizedLandmark[] | undefined : undefined;
+    const oWld = otherIdx >= 0 ? res.worldLandmarks[otherIdx] as Landmark[] | undefined : undefined;
+    this.other = oImg && oWld ? {
+      t: now,
+      image: oImg.map((p) => ({ x: 1 - p.x, y: p.y, z: p.z })),
+      world: oWld.map((p) => ({ x: -p.x, y: p.y, z: p.z })),
+    } : null;
     const img = (pick >= 0 ? res.landmarks[pick] : undefined) as NormalizedLandmark[] | undefined;
     const wld = (pick >= 0 ? res.worldLandmarks[pick] : undefined) as Landmark[] | undefined;
     if (!img || !wld) {
