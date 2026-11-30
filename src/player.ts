@@ -55,6 +55,9 @@ export class Player {
   private controller!: RAPIER.KinematicCharacterController;
   private camDist = new Spring(4.2, 140, 22);
   private bob = 0;
+  private lastCameraSubject = this.position.clone();
+  private travelLens = 0;
+  private reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   private landKick = 0;
   private headBone: THREE.Object3D | null = null;
   private wasGrounded = true;
@@ -292,7 +295,7 @@ export class Player {
   }
 
   /** Place the camera: shoulder view, first person, or anywhere between. */
-  updateCamera(camera: THREE.PerspectiveCamera, dt: number, shakeOffset: THREE.Vector3, shakeRot: THREE.Euler, fovKick: number): void {
+  updateCamera(camera: THREE.PerspectiveCamera, dt: number, shakeOffset: THREE.Vector3, shakeRot: THREE.Euler, fovKick: number): number {
     const v = this.view.update(dt);
     const t = clamp(v, 0, 1);
     const hs = Math.hypot(this.velocity.x, this.velocity.z);
@@ -319,11 +322,18 @@ export class Player {
 
     camera.position.lerpVectors(third, eye, t).add(shakeOffset);
     camera.quaternion.setFromEuler(new THREE.Euler(this.pitch + shakeRot.x, this.yaw + shakeRot.y, shakeRot.z, 'YXZ'));
-    camera.fov = 68 + t * 6 + Math.min(hs, RUN) * 0.5 + fovKick * 14;
+    // Measure horizontal distance actually covered so a blocked player settles back to rest.
+    const distance = Math.hypot(this.position.x - this.lastCameraSubject.x, this.position.z - this.lastCameraSubject.z);
+    this.lastCameraSubject.copy(this.position);
+    const speed = dt > 0 && distance < RUN * dt * 1.5 ? distance / dt : 0;
+    const travel = THREE.MathUtils.smoothstep(speed, 0.5, RUN);
+    this.travelLens = this.reducedMotion.matches ? 0 : damp(this.travelLens, travel, travel > this.travelLens ? 3.5 : 5.5, dt);
+    camera.fov = 68 + t * 6 + this.travelLens * (3.8 + t) + fovKick * 14;
     camera.updateProjectionMatrix();
 
     // Hide the body once the camera is inside the head.
     this.model.visible = t < 0.55;
     void this.headBone;
+    return this.travelLens;
   }
 }

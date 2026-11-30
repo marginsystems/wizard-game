@@ -84,9 +84,12 @@ const VERT = /* glsl */ `
     vec2 local = rnd.xy * uTile;
     vec2 world = uCenter + mod(local - uCenter + 0.5 * uTile, uTile) - 0.5 * uTile;
     vec2 tuv = (world + 0.5 * uTerrainSize) / uTerrainSize;
-    vec2 hd = texture2D(uHeight, tuv).rg;
+    // Field samples sit on terrain vertices, including both boundary vertices.
+    vec2 texels = vec2(textureSize(uHeight, 0));
+    vec2 hd = texture2D(uHeight, (tuv * (texels - 1.0) + 0.5) / texels).rg;
     float dist = length(world - uCenter);
-    float fade = (1.0 - smoothstep(uTile * 0.22, uTile * 0.49, dist)) * smoothstep(uInner * 0.45, uInner, dist);
+    float fade = (1.0 - smoothstep(uTile * 0.22, uTile * 0.49, dist));
+    if (uInner > 0.0) fade *= smoothstep(uInner * 0.45, uInner, dist);
     float keep = step(fract(rnd.w * 7.31) * 0.9 + 0.05, hd.g);
     float clump = gNoise(world * 0.3) * 0.6 + gNoise(world * 1.9) * 0.4;
     float field = gNoise(world * 0.04 + 3.0);
@@ -94,23 +97,27 @@ const VERT = /* glsl */ `
     float tall = 0.7 + 0.6 * clump;
     if (uFlower > 0.5) {
       // Flowers grow in drifts, one colour per drift.
-      float drift = gNoise(world * 0.12 + 17.0);
-      keep *= step(0.6, drift + rnd.w * 0.14);
-      int ci = int(floor(gNoise(world * 0.03 - 9.0) * 5.99));
+      float drift = gNoise(world * vec2(0.18, 0.29) + 17.0);
+      keep *= step(0.64, drift + rnd.w * 0.16);
+      int ci = int(floor(gNoise(world * 0.09 - 9.0) * 5.99));
       vTint = uPalette[ci] * (0.85 + 0.3 * fract(rnd.w * 13.7));
-      tall = 0.85 + 0.4 * clump;
+      tall = 1.05 + 0.65 * clump;
     }
     float s = (0.75 + rnd.w * 0.5) * tall * fade * keep * uBaseScale * (0.35 + 0.65 * smoothstep(0.0, 0.9, hd.g));
 
-    float h = uv.y, xSide = uv.x;
+    float h = uFlower > 0.5 ? clamp(position.y / 0.38, 0.0, 1.0) : uv.y;
+    float xSide = uv.x;
     // Curve: each vertex rotates by an angle that grows with its height.
-    float lean = 0.25 + 0.45 * fract(rnd.w * 5.13) + gNoise(world * 3.0 + uTime * 0.35) * 0.1;
+    float lean = 0.25 + 0.45 * fract(rnd.w * 5.13);
     float curve = -lean * h * h;
 
     // Tilt from wind, the player and spell blasts, as an XZ vector the tip leans toward.
-    float windDir = gNoise(world * 0.04 + 0.04 * uTime) * 6.2831 * 0.35 + 0.6;
-    float gust = gNoise(world * 0.18 + vec2(uTime * 0.9, uTime * 0.3));
-    vec2 tilt = vec2(cos(windDir), sin(windDir)) * (0.18 + gust * gust * 1.0);
+    // Broad wind fronts travel across the slope. Local flutter breaks up their edges.
+    float front = dot(world, vec2(0.58, 0.31)) - uTime * 1.95 + clump * 2.8;
+    float gust = smoothstep(-0.52, 0.94, sin(front));
+    float flutter = sin(dot(world, vec2(2.7, -1.2)) + rnd.w * 4.0 - uTime * 4.2);
+    vec2 tilt = vec2(0.89, 0.45) * (0.12 + 0.49 * gust + 0.09 * flutter)
+              + vec2(-0.45, 0.89) * (0.09 * sin(front * 0.53 + clump));
     vec2 toP = world - uPlayer.xz;
     float pd = length(toP);
     tilt += normalize(toP + 1e-4) * (1.0 - smoothstep(0.25, 1.1, pd)) * 1.3 * step(abs(uPlayer.y - hd.r), 2.5);
@@ -140,7 +147,7 @@ const VERT = /* glsl */ `
     vec3 wp = vec3(world.x + p.x, hd.r + p.y - 0.04, world.y + p.z);
     vWorld = wp;
     // Ambient occlusion: dark where the meadow is dense, at the roots.
-    vParams = vec4(h, xSide, field, mix(0.6, 1.0, h));
+    vParams = vec4(h, xSide, field, mix(0.48, 1.0, h) * (1.0 + 0.13 * gust * h));
     vUv = uv;
     vec4 worldPosition = vec4(wp, 1.0);
     vec4 mvPosition = viewMatrix * worldPosition;
@@ -185,7 +192,7 @@ const LIGHTING = /* glsl */ `
     vec3 lit = albedo * (amb + uSunColour * ndl * shadow);
     lit += albedo * uSunColour * back * back * translucency * shadow;
     vec3 hv = normalize(uSunDir + viewDir);
-    lit += uSunColour * pow(max(dot(n, hv), 0.0), 24.0) * 0.06 * shadow * clamp(vParams.x, 0.0, 1.0);
+    lit += uSunColour * pow(max(dot(n, hv), 0.0), 20.0) * 0.023 * shadow * clamp(vParams.x, 0.0, 1.0);
     return lit;
   }
 `;
@@ -202,7 +209,7 @@ const GRASS_FRAG = /* glsl */ `
     // Interpolated varyings can dip just below zero; pow() of a negative is NaN, which bloom spreads.
     float h = clamp(vParams.x, 0.0, 1.0), field = vParams.z;
     vec3 tip = mix(uTipA, uTipB, smoothstep(0.55, 0.85, field));
-    tip = mix(tip, uTipC, smoothstep(0.38, 0.12, field));
+    tip = mix(tip, uTipC, (1.0 - smoothstep(0.12, 0.42, field)));
     vec3 root = mix(uRoot, uRootB, field);
     vec3 albedo = mix(root, tip, smoothstep(0.0, 0.85, h));
     // A soft spine down the middle of the blade.
@@ -210,7 +217,7 @@ const GRASS_FRAG = /* glsl */ `
     albedo *= mix(1.0, 0.86, smoothstep(0.0, 0.45, abs(vParams.y - 0.5)));
     albedo *= vParams.w;
     float shadow = getShadowMask();
-    vec3 col = shadeBlade(albedo, vN, mix(1.0, shadow, 0.85), 0.55);
+    vec3 col = shadeBlade(albedo, vN, mix(1.0, shadow, 0.85), 0.28);
     gl_FragColor = vec4(col, 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
@@ -222,16 +229,10 @@ const FLOWER_FRAG = /* glsl */ `
   ${LIGHTING}
 
   void main() {
-    vec3 albedo;
-    if (vUv.y < 0.5) {
-      albedo = vec3(0.05, 0.16, 0.03);
-    } else {
-      vec2 q = (vUv - vec2(0.5, 0.75)) * vec2(2.0, 4.0);
-      float r = length(q), a = atan(q.y, q.x);
-      float petal = 0.62 + 0.38 * cos(5.0 * a);
-      if (r > petal) discard;
-      albedo = r < 0.24 ? vec3(1.0, 0.78, 0.18) : vTint * (0.8 + 0.35 * (1.0 - r));
-    }
+    // UV.y encodes stem, golden disc, or petal from base to lip.
+    vec3 albedo = vec3(0.035, 0.13, 0.045);
+    if (vUv.y > 0.9) albedo = vec3(0.92, 0.55, 0.09);
+    else if (vUv.y > 0.3) albedo = mix(vTint * 0.62, vTint * 1.16, smoothstep(0.4, 0.8, vUv.y));
     float shadow = getShadowMask();
     vec3 col = shadeBlade(albedo, vec3(0.0, 1.0, 0.0), mix(1.0, shadow, 0.85), 0.3);
     gl_FragColor = vec4(col, 1.0);
@@ -262,17 +263,28 @@ function bladeGeometry(segments: number): THREE.BufferGeometry {
 }
 
 function flowerGeometry(): THREE.BufferGeometry {
-  // A thin stem quad and a petal quad on top, crossed twice so it reads from any side.
   const pos: number[] = [], uv: number[] = [], idx: number[] = [];
-  const quad = (x0: number, y0: number, x1: number, y1: number, v0: number, v1: number, rot: number): void => {
-    const c = Math.cos(rot), s = Math.sin(rot), b = pos.length / 3;
-    const pts: [number, number, number, number][] = [[x0, y0, 0, v0], [x1, y0, 1, v0], [x1, y1, 1, v1], [x0, y1, 0, v1]];
-    for (const [x, y, u, v] of pts) { pos.push(x * c, y, x * s); uv.push(u, v); }
-    idx.push(b, b + 1, b + 2, b, b + 2, b + 3);
+  const vertex = (x: number, y: number, z: number, region: number): number => {
+    pos.push(x, y, z);
+    uv.push(0.5, region);
+    return pos.length / 3 - 1;
   };
-  for (const r of [0, Math.PI / 2]) {
-    quad(-0.006, 0, 0.006, 0.3, 0, 0.49, r);
-    quad(-0.055, 0.255, 0.055, 0.365, 0.5, 1, r);
+  const ring = (angle: number, radius: number, height: number, region: number): number =>
+    vertex(Math.cos(angle) * radius, height + Math.sin(angle) * radius * 0.24, Math.sin(angle) * radius, region);
+  for (const angle of [0, Math.PI / 2]) {
+    const x = Math.cos(angle) * 0.006, z = Math.sin(angle) * 0.006;
+    const a = vertex(-x, 0, -z, 0), b = vertex(x, 0, z, 0);
+    const c = vertex(x, 0.32, z, 0), d = vertex(-x, 0.32, -z, 0);
+    idx.push(a, b, c, a, c, d);
+  }
+  const disc = vertex(0, 0.334, 0, 1);
+  for (let i = 0; i < 6; i++) {
+    const a = i * Math.PI / 3;
+    const left = ring(a - 0.50, 0.015, 0.32, 0.4), right = ring(a + 0.50, 0.015, 0.32, 0.4);
+    const rimL = ring(a - 0.30, 0.055, 0.345, 0.76), rimR = ring(a + 0.30, 0.055, 0.345, 0.76);
+    const tip = ring(a, 0.062, 0.352, 0.85);
+    idx.push(left, rimL, tip, left, tip, right, right, tip, rimR);
+    idx.push(disc, ring(a - Math.PI / 6, 0.017, 0.323, 1), ring(a + Math.PI / 6, 0.017, 0.323, 1));
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -336,23 +348,23 @@ function createLayer(o: LayerOptions, heightTexture: THREE.Texture, shared: Fiel
 }
 
 const srgb = (r: number, g: number, b: number): THREE.Color => new THREE.Color().setRGB(r, g, b, THREE.SRGBColorSpace);
-// Blue, red, purple, pink, white, cornflower.
-const PALETTE = [srgb(0.3, 0.45, 1), srgb(0.95, 0.18, 0.22), srgb(0.62, 0.32, 0.95), srgb(1, 0.5, 0.75), srgb(1, 0.72, 0.85), srgb(0.45, 0.62, 1)];
+// Cornflower, periwinkle, porcelain blue, violet, poppy and buttercream.
+const PALETTE = [srgb(0.25, 0.43, 0.86), srgb(0.48, 0.54, 0.95), srgb(0.48, 0.69, 0.99), srgb(0.68, 0.46, 0.84), srgb(0.92, 0.35, 0.38), srgb(0.98, 0.90, 0.68)];
 
 export function createMeadow(heightTexture: THREE.Texture, shared: FieldUniforms): THREE.Group {
   const group = new THREE.Group();
   group.name = 'meadow';
   const grassUniforms = {
-    uRoot: { value: srgb(0.2, 0.42, 0.06) },
-    uRootB: { value: srgb(0.26, 0.48, 0.07) },
-    uTipA: { value: srgb(0.66, 0.9, 0.26) },
-    uTipB: { value: srgb(0.86, 0.94, 0.36) },
-    uTipC: { value: srgb(0.5, 0.82, 0.3) },
+    uRoot: { value: srgb(0.14, 0.34, 0.15) },
+    uRootB: { value: srgb(0.23, 0.42, 0.16) },
+    uTipA: { value: srgb(0.56, 0.76, 0.33) },
+    uTipB: { value: srgb(0.74, 0.81, 0.38) },
+    uTipC: { value: srgb(0.37, 0.68, 0.43) },
   };
   // Dense, detailed blades around the camera.
-  group.add(createLayer({ count: 460_000, tile: 32, baseScale: 0.42, width: 0.032, geometry: bladeGeometry(4), fragment: GRASS_FRAG, seed: 11, extraUniforms: grassUniforms }, heightTexture, shared));
+  group.add(createLayer({ count: 280_000, tile: 32, baseScale: 0.48, width: 0.046, geometry: bladeGeometry(4), fragment: GRASS_FRAG, seed: 11, extraUniforms: grassUniforms }, heightTexture, shared));
   // A coarser layer that carries the meadow out to the haze.
-  group.add(createLayer({ count: 380_000, tile: 140, baseScale: 0.44, width: 0.09, inner: 13, skyNormal: 0.2, geometry: bladeGeometry(2), fragment: GRASS_FRAG, seed: 12, extraUniforms: grassUniforms }, heightTexture, shared));
-  group.add(createLayer({ count: 40_000, tile: 70, baseScale: 1, width: 1, flower: true, geometry: flowerGeometry(), fragment: FLOWER_FRAG, seed: 23 }, heightTexture, shared));
+  group.add(createLayer({ count: 205_000, tile: 140, baseScale: 0.51, width: 0.113, inner: 13, skyNormal: 0.2, geometry: bladeGeometry(2), fragment: GRASS_FRAG, seed: 12, extraUniforms: grassUniforms }, heightTexture, shared));
+  group.add(createLayer({ count: 19_000, tile: 70, baseScale: 1, width: 1, flower: true, geometry: flowerGeometry(), fragment: FLOWER_FRAG, seed: 23 }, heightTexture, shared));
   return group;
 }

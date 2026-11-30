@@ -45,6 +45,7 @@ export const STREAM: ReadonlyArray<Pt> = spline([
   [44, -14], [52, 6], [60, 24], [76, 40], [104, 54], [150, 66], [215, 80],
 ], 2);
 export const STREAM_HALF_WIDTH = 2.6;
+export const WATER_RIBBON_HALF_WIDTH = STREAM_HALF_WIDTH + 1.0;
 
 function distToSegment(px: number, pz: number, ax: number, az: number, bx: number, bz: number): { d: number; t: number } {
   const dx = bx - ax, dz = bz - az;
@@ -137,11 +138,11 @@ const srgb = (c: THREE.Color, r: number, g: number, b: number): THREE.Color => c
  * gaps never read pale), `far` is the meadow seen from a distance, where the blades
  * thin out and the ground has to carry the grass colour on its own.
  */
-function groundColours(x: number, z: number, slope: number, near: THREE.Color, far: THREE.Color): void {
+function groundColours(x: number, z: number, slope: number, near: THREE.Color, far: THREE.Color): number {
   const n = valueNoise(x / 7, z / 7), m = valueNoise(x / 37 + 5, z / 37 - 9), q = valueNoise(x / 15 - 3, z / 15 + 8);
-  srgb(near, 0.22 + 0.05 * m, 0.42 + 0.05 * n, 0.07 + 0.02 * n);
+  srgb(near, 0.19 + 0.05 * m, 0.39 + 0.08 * n, 0.17 + 0.04 * n);
   // Sunny meadow from afar: lime, warmer and cooler drifts.
-  srgb(far, 0.5 + 0.1 * m, 0.74 + 0.06 * n, 0.16 + 0.04 * q);
+  srgb(far, 0.36 + 0.12 * m, 0.59 + 0.08 * n, 0.26 + 0.05 * q);
   far.lerp(srgb(tmp, 0.62, 0.7, 0.18), smoothstep(0.6, 0.9, m) * 0.5);
   far.lerp(srgb(tmp, 0.24, 0.5, 0.14), smoothstep(0.45, 0.15, q) * 0.45);
   // Rock on steep slopes.
@@ -157,6 +158,7 @@ function groundColours(x: number, z: number, slope: number, near: THREE.Color, f
   const dirt = 1 - smoothstep(PATH_HALF_WIDTH * 0.6, PATH_HALF_WIDTH + 0.9, pathDistance(x, z) + (n - 0.5) * 0.7);
   srgb(tmp, 0.78 + 0.05 * n, 0.68 + 0.05 * n, 0.48 + 0.04 * q);
   near.lerp(tmp, dirt); far.lerp(tmp, dirt);
+  return Math.max(bed, dirt);
 }
 
 export interface Terrain {
@@ -177,16 +179,31 @@ function syncTexture(field: Float32Array, tex: THREE.DataTexture): void {
 
 /** Ground material: blends the near and far colour by camera distance. */
 function groundMaterial(): THREE.MeshStandardMaterial {
-  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 });
+  const loader = new THREE.TextureLoader();
+  const map = loader.load('assets/tex/trail_color.webp');
+  const normalMap = loader.load('assets/tex/trail_normal.webp');
+  map.colorSpace = THREE.SRGBColorSpace;
+  for (const tex of [map, normalMap]) {
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.setScalar(TERRAIN_SIZE / 3.6);
+    tex.anisotropy = 4;
+  }
+  const mat = new THREE.MeshStandardMaterial({
+    map, normalMap, normalScale: new THREE.Vector2(0.48, 0.48), vertexColors: true, roughness: 0.95,
+  });
   mat.onBeforeCompile = (sh) => {
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute vec3 farColor;\nvarying vec3 vFarColor;\nvarying vec3 vGroundWorld;')
-      .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvFarColor = farColor;\nvGroundWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+      .replace('#include <common>', '#include <common>\nattribute vec3 farColor;\nattribute float exposedSoil;\nvarying float vSoil;\nvarying vec3 vFarColor;\nvarying vec3 vGroundWorld;')
+      .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvSoil = exposedSoil;\nvFarColor = farColor;\nvGroundWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;');
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vFarColor;\nvarying vec3 vGroundWorld;')
+      .replace('#include <common>', '#include <common>\nvarying float vSoil;\nvarying vec3 vFarColor;\nvarying vec3 vGroundWorld;')
+      .replace('#include <map_fragment>', 'vec3 trail = texture2D(map, vMapUv).rgb;')
       .replace('#include <color_fragment>', `#include <color_fragment>
         float gFar = smoothstep(18.0, 60.0, distance(vGroundWorld.xz, cameraPosition.xz));
-        diffuseColor.rgb = mix(diffuseColor.rgb, vFarColor, gFar);`);
+        vec3 grass = mix(diffuseColor.rgb, vFarColor, gFar);
+        // Preserve the scan's stone colours in exposed soil and just its grain under the blades.
+        float grain = clamp(dot(trail, vec3(0.25, 0.6, 0.15)) * 7.0, 0.45, 1.7);
+        diffuseColor.rgb = mix(grass * mix(1.0, grain, 0.22), trail * 1.45, vSoil * 0.94);`);
   };
   return mat;
 }
@@ -199,13 +216,15 @@ export function buildTerrain(): Terrain {
   geo.computeVertexNormals();
   const normals = geo.getAttribute('normal') as THREE.BufferAttribute;
   const nearC = new Float32Array(pos.count * 3), farC = new Float32Array(pos.count * 3);
+  const soil = new Float32Array(pos.count);
   const a = new THREE.Color(), b = new THREE.Color();
   for (let i = 0; i < pos.count; i++) {
-    groundColours(pos.getX(i), pos.getZ(i), (1 - normals.getY(i)) * 3, a, b);
+    soil[i] = groundColours(pos.getX(i), pos.getZ(i), (1 - normals.getY(i)) * 3, a, b);
     nearC[i * 3] = a.r; nearC[i * 3 + 1] = a.g; nearC[i * 3 + 2] = a.b;
     farC[i * 3] = b.r; farC[i * 3 + 1] = b.g; farC[i * 3 + 2] = b.b;
   }
   geo.setAttribute('color', new THREE.BufferAttribute(nearC, 3));
+  geo.setAttribute('exposedSoil', new THREE.BufferAttribute(soil, 1));
   geo.setAttribute('farColor', new THREE.BufferAttribute(farC, 3));
   const mesh = new THREE.Mesh(geo, groundMaterial());
   mesh.receiveShadow = true;

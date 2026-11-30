@@ -246,7 +246,7 @@ async function main(): Promise<void> {
     props.update(gdt);
     spells.update(gdt);
     fx.update(dt, gdt, camera);
-    player.updateCamera(camera, dt, fx.shakeOffset, fx.shakeRot, fx.fov());
+    post.impact.uniforms['uTravel']!.value = player.updateCamera(camera, dt, fx.shakeOffset, fx.shakeRot, fx.fov());
     lighting.follow(player.position);
     lighting.tick(camera, dt);
     natureTime.value += gdt;

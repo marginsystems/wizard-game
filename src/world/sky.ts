@@ -19,9 +19,9 @@ export interface Lighting {
 
 const lin = (r: number, g: number, b: number): THREE.Color => new THREE.Color().setRGB(r, g, b, THREE.SRGBColorSpace);
 
-export const HAZE = lin(0.71, 0.83, 0.95);
-const ZENITH = lin(0.17, 0.42, 0.86);
-const MID = lin(0.36, 0.6, 0.94);
+export const HAZE = lin(0.71, 0.82, 0.91);
+const ZENITH = lin(0.20, 0.40, 0.68);
+const MID = lin(0.39, 0.62, 0.84);
 
 const SKY_VERT = /* glsl */ `
   varying vec3 vDir;
@@ -99,32 +99,33 @@ function skyDome(sunDir: THREE.Vector3): THREE.Mesh<THREE.SphereGeometry, THREE.
 }
 
 /** A ring of far mountains, pre-hazed so they read as pale blue silhouettes. */
-function mountains(sunDir: THREE.Vector3): THREE.Mesh {
-  const segA = 220, segR = 10;
+function mountains(sunDir: THREE.Vector3, distant: boolean): THREE.Mesh {
+  const segA = 384, segR = 16;
   const pos: number[] = [], col: number[] = [], idx: number[] = [];
-  const rand = mulberry32(5);
+  const rand = mulberry32(distant ? 17 : 5);
   const phase = rand() * 100;
   const rock = lin(0.36, 0.48, 0.62), green = lin(0.32, 0.5, 0.42), snow = lin(0.95, 0.97, 1);
   const c = new THREE.Color(), n = new THREE.Vector3();
   const heightAt = (a: number, t: number): number => {
     const broad = Math.pow(fbm(Math.cos(a) * 2.4 + phase, Math.sin(a) * 2.4, 3) * 0.5 + 0.5, 1.4);
-    const range = 30 + broad * 150 + fbm(Math.cos(a) * 8, Math.sin(a) * 8 + phase, 2) * 14;
+    const crags = fbm(Math.cos(a) * 12 + t * 1.3, Math.sin(a) * 12 + phase, 4);
+    const range = (distant ? 116 : 48) + broad * 134 + crags * (distant ? 58 : 33);
     return Math.max(0, range * Math.sin(Math.PI * Math.pow(t, 0.8)) - 10);
   };
   for (let j = 0; j <= segR; j++) {
     const t = j / segR;
-    const r = 420 + t * 380;
+    const r = (distant ? 675 : 360) + t * 220;
     for (let i = 0; i <= segA; i++) {
       const a = (i / segA) * Math.PI * 2;
       const h = heightAt(a, t);
       pos.push(Math.cos(a) * r, h - 20, Math.sin(a) * r);
       // Fake lighting from the slope towards the sun.
       const dh = heightAt(a + 0.01, t) - heightAt(a - 0.01, t), dr = heightAt(a, Math.min(1, t + 0.05)) - heightAt(a, Math.max(0, t - 0.05));
-      n.set(-Math.cos(a) * dr / 38 + Math.sin(a) * dh / (r * 0.02), 1, -Math.sin(a) * dr / 38 - Math.cos(a) * dh / (r * 0.02)).normalize();
+      n.set(-Math.cos(a) * dr / 22 + Math.sin(a) * dh / (r * 0.02), 1, -Math.sin(a) * dr / 22 - Math.cos(a) * dh / (r * 0.02)).normalize();
       const shade = 0.75 + 0.35 * Math.max(0, n.dot(sunDir));
-      c.copy(green).lerp(rock, Math.min(1, h / 110)).lerp(snow, THREE.MathUtils.smoothstep(h, 150, 190) * 0.8).multiplyScalar(shade);
+      c.copy(green).lerp(rock, Math.min(1, h / 110)).lerp(snow, THREE.MathUtils.smoothstep(h, 155, 207) * (distant ? 0.8 : 0.19)).multiplyScalar(shade);
       // Aerial perspective: the farther ring, the more haze.
-      c.lerp(HAZE, 0.58 + 0.25 * t);
+      c.lerp(HAZE, (distant ? 0.68 : 0.44) + 0.13 * t);
       col.push(c.r, c.g, c.b);
     }
   }
@@ -139,15 +140,16 @@ function mountains(sunDir: THREE.Vector3): THREE.Mesh {
   g.setIndex(idx);
   const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, fog: false }));
   m.frustumCulled = false;
-  m.name = 'mountains';
+  m.name = distant ? 'high peaks' : 'foothills';
   return m;
 }
 
 export function setupSky(scene: THREE.Scene, renderer: THREE.WebGLRenderer): Lighting {
-  const sunDir = new THREE.Vector3().setFromSphericalCoords(1, THREE.MathUtils.degToRad(90 - 42), THREE.MathUtils.degToRad(52));
+  const sunDir = new THREE.Vector3().setFromSphericalCoords(1, THREE.MathUtils.degToRad(90 - 36), THREE.MathUtils.degToRad(-62));
   const sky = skyDome(sunDir);
   scene.add(sky);
-  const range = mountains(sunDir);
+  const range = new THREE.Group();
+  range.add(mountains(sunDir, false), mountains(sunDir, true));
   scene.add(range);
 
   // Image-based light from the sky itself.
@@ -155,15 +157,15 @@ export function setupSky(scene: THREE.Scene, renderer: THREE.WebGLRenderer): Lig
   envScene.add(skyDome(sunDir));
   const pmrem = new THREE.PMREMGenerator(renderer);
   scene.environment = pmrem.fromScene(envScene, 0.04).texture;
-  scene.environmentIntensity = 0.6;
+  scene.environmentIntensity = 0.48;
   pmrem.dispose();
 
-  scene.fog = new THREE.FogExp2(HAZE.clone(), 0.0046);
+  scene.fog = new THREE.FogExp2(HAZE.clone(), 0.0052);
 
-  const hemi = new THREE.HemisphereLight(lin(0.7, 0.82, 1), lin(0.46, 0.56, 0.24), 2.1);
+  const hemi = new THREE.HemisphereLight(lin(0.72, 0.85, 1), lin(0.41, 0.49, 0.34), 1.9);
   scene.add(hemi);
 
-  const sun = new THREE.DirectionalLight(lin(1, 0.94, 0.82), 3.2);
+  const sun = new THREE.DirectionalLight(lin(1, 0.94, 0.81), 3.05);
   sun.castShadow = true;
   sun.shadow.mapSize.set(4096, 4096);
   const cam = sun.shadow.camera;
