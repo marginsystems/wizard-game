@@ -170,6 +170,7 @@ export function setupSky(scene: THREE.Scene, renderer: THREE.WebGLRenderer): Lig
   sun.shadow.mapSize.set(4096, 4096);
   const cam = sun.shadow.camera;
   cam.left = -70; cam.right = 70; cam.top = 70; cam.bottom = -70; cam.near = 1; cam.far = 320;
+  cam.updateProjectionMatrix();
   sun.shadow.bias = -0.0005;
   sun.shadow.normalBias = 0.05;
   sun.shadow.radius = 3;

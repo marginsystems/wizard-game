@@ -135,8 +135,10 @@ export function pieceBox(kit: Kit, name: string): THREE.Box3 {
 
 /** First UV of a piece's painted mesh: the atlas cell it uses, for procedural geometry. */
 export function paintedCell(kit: Kit, name: string): { uv: THREE.Vector2; material: THREE.Material } | null {
+  const root = kit.get(name);
+  if (!root) return null;
   let found: { uv: THREE.Vector2; material: THREE.Material } | null = null;
-  piece(kit, name).traverse((o) => {
+  root.traverse((o) => {
     if (found || !(o instanceof THREE.Mesh)) return;
     const m = Array.isArray(o.material) ? o.material[0] : o.material;
     const uv = o.geometry.getAttribute('uv');
