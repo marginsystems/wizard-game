@@ -33,7 +33,14 @@ export interface Prop {
   respawnAt: number;
   lastHit: number;
   pop: Spring;
+  /** Slot in its template's instanced batch. */
+  slot: number;
+  /** Drawn by the batch (resting, asleep) rather than by its own meshes. */
+  batched: boolean;
 }
+
+/** One instanced mesh per sub-mesh of a template; resting props draw through these. */
+interface Batch { mesh: THREE.InstancedMesh; local: THREE.Matrix4 }
 
 interface Shard { body: Body; dieAt: number; born: number; fading: boolean; scale: number }
 
@@ -49,6 +56,8 @@ const MATERIAL_OF: Record<string, Template['material']> = {
 const DENSITY: Record<Template['material'], number> = { wood: 0.45, stone: 1.6, straw: 0.25, metal: 2 };
 
 const RESPAWN_SECONDS = 11;
+const HIDDEN = new THREE.Matrix4().makeScale(0, 0, 0);
+const _m = new THREE.Matrix4();
 const DISTURBED_RESPAWN_SECONDS = 24;
 
 export class Destructibles {
@@ -59,6 +68,13 @@ export class Destructibles {
   private time = 0;
   /** Wood crack sounds are rate limited so a big blast is not a wall of noise. */
   private lastCrack = 0;
+  /**
+   * Resting props are drawn as instances, one draw per template sub-mesh, instead
+   * of one draw per mesh per prop. A prop leaves its batch the moment it wakes,
+   * pops or breaks, and rejoins once it is asleep again.
+   */
+  private batches = new Map<string, Batch[]>();
+  private batchedProps = 0;
 
   constructor(private kit: Kit, private physics: Physics, private fx: Effects, private sfx: Sfx, private chunks: Chunks) {
     this.group.name = 'destructibles';
@@ -99,7 +115,7 @@ export class Destructibles {
     object.add(src);
     src.traverse((o) => { if (o instanceof THREE.Mesh) { o.castShadow = true; o.receiveShadow = true; } });
     const home = new THREE.Vector3(x, y ?? heightAt(x, z) - template.box.min.y - 0.02, z);
-    const prop: Prop = { template, home, homeRot: rotY, object, body: null, alive: true, respawnAt: 0, lastHit: -1e9, pop: new Spring(1, 210, 14) };
+    const prop: Prop = { template, home, homeRot: rotY, object, body: null, alive: true, respawnAt: 0, lastHit: -1e9, pop: new Spring(1, 210, 14), slot: -1, batched: false };
     this.group.add(object);
     this.spawnBody(prop);
     this.props.push(prop);
@@ -208,7 +224,77 @@ export class Destructibles {
     p.alive = false;
     p.respawnAt = this.time + RESPAWN_SECONDS;
     this.removeBody(p);
+    this.unbatch(p);
     p.object.visible = false;
+  }
+
+  /** (Re)build the instanced batches; runs whenever props were added. */
+  private buildBatches(): void {
+    for (const list of this.batches.values()) for (const b of list) { this.group.remove(b.mesh); b.mesh.dispose(); }
+    this.batches.clear();
+    const byName = new Map<string, Prop[]>();
+    for (const p of this.props) {
+      const list = byName.get(p.template.name) ?? [];
+      p.slot = list.length;
+      p.batched = false;
+      p.object.visible = p.alive;
+      list.push(p);
+      byName.set(p.template.name, list);
+    }
+    for (const [name, props] of byName) {
+      const root = new THREE.Group();
+      root.add(piece(this.kit, name).clone());
+      root.updateMatrixWorld(true);
+      const list: Batch[] = [];
+      root.traverse((o) => {
+        if (!(o instanceof THREE.Mesh)) return;
+        const mesh = new THREE.InstancedMesh(o.geometry, o.material, props.length);
+        mesh.name = `props:${name}`;
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        mesh.raycast = () => {};
+        mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        for (let i = 0; i < props.length; i++) mesh.setMatrixAt(i, HIDDEN);
+        this.group.add(mesh);
+        list.push({ mesh, local: o.matrixWorld.clone() });
+      });
+      this.batches.set(name, list);
+    }
+    this.batchedProps = this.props.length;
+  }
+
+  private batch(p: Prop): void {
+    const list = this.batches.get(p.template.name);
+    if (!list || p.slot < 0) return;
+    p.object.updateMatrix();
+    for (const b of list) {
+      b.mesh.setMatrixAt(p.slot, _m.multiplyMatrices(p.object.matrix, b.local));
+      b.mesh.instanceMatrix.needsUpdate = true;
+      b.mesh.boundingSphere = null;
+    }
+    p.batched = true;
+    p.object.visible = false;
+  }
+
+  private unbatch(p: Prop): void {
+    if (!p.batched) return;
+    for (const b of this.batches.get(p.template.name) ?? []) {
+      b.mesh.setMatrixAt(p.slot, HIDDEN);
+      b.mesh.instanceMatrix.needsUpdate = true;
+      b.mesh.boundingSphere = null;
+    }
+    p.batched = false;
+    p.object.visible = p.alive;
+  }
+
+  /** Move props in and out of the batches to match their physics state. */
+  private syncBatches(): void {
+    if (this.batchedProps !== this.props.length) this.buildBatches();
+    for (const p of this.props) {
+      const rest = p.alive && !!p.body && p.body.body.isSleeping() && p.pop.value === 1 && p.pop.velocity === 0;
+      if (rest && !p.batched) this.batch(p);
+      else if (!rest && p.batched) this.unbatch(p);
+    }
   }
 
   private impactFx(p: Prop, strength: number): void {
@@ -239,7 +325,7 @@ export class Destructibles {
     for (const p of this.props) {
       if (p.alive && p.body && p.body.body.isSleeping() && p.body.object.position.distanceToSquared(p.home) < 0.01) continue;
       p.respawnAt = this.time + Math.random() * 0.4;
-      if (p.alive) { this.removeBody(p); p.alive = false; p.object.visible = false; }
+      if (p.alive) { this.removeBody(p); p.alive = false; this.unbatch(p); p.object.visible = false; }
     }
     for (const s of this.shards) s.dieAt = Math.min(s.dieAt, this.time + Math.random() * 0.3);
   }
@@ -289,6 +375,7 @@ export class Destructibles {
         p.respawnAt = this.time + 0.2;
       }
     }
+    this.syncBatches();
   }
 }
 
