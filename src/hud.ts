@@ -49,6 +49,15 @@ export class Hud {
     setTimeout(() => this.crosshair.classList.remove('pulse'), 120);
   }
 
+  /** Flash a short message where spell names appear. */
+  banner(text: string, colour = '#8fd8ff'): void {
+    this.castName.textContent = text;
+    this.castName.style.setProperty('--glow', colour);
+    this.castName.classList.add('show');
+    clearTimeout(this.nameTimer);
+    this.nameTimer = window.setTimeout(() => this.castName.classList.remove('show'), 1100);
+  }
+
   update(now: number): void {
     for (const s of this.slots.values()) {
       const k = Math.max(0, (s.until - now) / s.total);

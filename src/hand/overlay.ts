@@ -29,6 +29,8 @@ const POSE_LABEL: Record<Pose, string> = {
 export class CamOverlay {
   /** The tracker sees only the hand it ignores. */
   otherHand = false;
+  /** The hand the player casts with, for the label. */
+  hand: 'left' | 'right' = 'right';
   private ctx: CanvasRenderingContext2D;
   private trail: { x: number; y: number; t: number }[] = [];
 
@@ -91,7 +93,7 @@ export class CamOverlay {
       for (const [x, y] of pts) { g.beginPath(); g.arc(x, y, 2.2 * dpr, 0, Math.PI * 2); g.fill(); }
     }
     g.restore();
-    const text = frame ? `${POSE_LABEL[state.pose]}${state.armed ? '' : ' · cast'}` : this.otherHand ? 'Show your right hand · J swaps' : 'No hand';
+    const text = frame ? `${POSE_LABEL[state.pose]}${state.armed ? '' : ' · cast'}` : this.otherHand ? `Show your ${this.hand} hand · J swaps` : 'No hand';
     if (this.label.textContent !== text) this.label.textContent = text;
     this.label.style.color = frame ? colour : '';
   }

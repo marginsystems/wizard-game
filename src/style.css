@@ -196,6 +196,39 @@ html, body {
 #menu button:active { transform: scale(0.97); }
 #menu button.primary { background: linear-gradient(135deg, rgba(140, 100, 255, 0.85), rgba(80, 170, 255, 0.85)); }
 #menu button:focus-visible { outline: none; box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.25); }
+#menu .hand-pick { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-top: 14px; }
+#menu .hand-title { font-size: 13px; font-weight: 600; color: var(--ink); }
+#menu .seg {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 3px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.06);
+}
+#menu .seg .thumb {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc(50% - 3px);
+  border-radius: 7px;
+  background: linear-gradient(135deg, rgba(140, 100, 255, 0.7), rgba(80, 170, 255, 0.7));
+  transition: transform var(--spring-dur) var(--spring);
+}
+#menu .seg[data-hand="right"] .thumb { transform: translateX(100%); }
+#menu .seg button {
+  position: relative;
+  padding: 6px 18px;
+  font-size: 13px;
+  background: transparent;
+  color: var(--ink-dim);
+  transition: color 300ms var(--spring-soft), transform var(--spring-dur) var(--spring);
+}
+#menu .seg button:hover { background: transparent; transform: none; }
+#menu .seg button[aria-checked="true"] { color: var(--ink); }
+#menu .hand-hint { flex-basis: 100%; font-size: 12px; color: var(--ink-dim); }
+#menu .hand-hint b { color: var(--ink); }
 #menu-status {
   min-height: 0;
   max-height: 0;

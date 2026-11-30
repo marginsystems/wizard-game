@@ -46,6 +46,17 @@ export class HandTracker {
     } catch { /* storage blocked: keep the default */ }
   }
 
+  /**
+   * The hand the player picked to cast with. "right" is the right hand on an
+   * unmirrored camera; on a camera that mirrors its own feed the player picks
+   * the other one.
+   */
+  get castingHand(): 'left' | 'right' { return this.followLabel === 'Left' ? 'right' : 'left'; }
+
+  setCastingHand(hand: 'left' | 'right'): void {
+    if (hand !== this.castingHand) this.swapHand();
+  }
+
   /** Follow the other hand instead (for cameras that mirror their own feed). */
   swapHand(): void {
     this.followLabel = this.followLabel === 'Left' ? 'Right' : 'Left';

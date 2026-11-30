@@ -17,7 +17,8 @@
       <div id="hints">
         <span><b>V</b> view</span>
         <span><b>R</b> reset</span>
-        <span><b>H</b> hand</span>
+        <span><b>H</b> camera</span>
+        <span><b>J</b> switch hand</span>
         <span><b>J</b> swap hand</span>
         <span><b>M</b> sound</span>
         <span><b>Esc</b> menu</span>
@@ -35,6 +36,15 @@
         <div class="buttons">
           <button id="play-hand" class="primary">Play with hand tracking</button>
           <button id="play-mouse">Play with mouse only</button>
+        </div>
+        <div class="hand-pick">
+          <span class="hand-title">Casting hand</span>
+          <div class="seg" id="hand-seg" role="radiogroup" aria-label="Casting hand">
+            <i class="thumb"></i>
+            <button type="button" role="radio" data-hand="left">Left</button>
+            <button type="button" role="radio" data-hand="right">Right</button>
+          </div>
+          <span class="hand-hint">Wrong hand tracked? Your camera may be mirrored, pick the other one. <b>J</b> switches in game.</span>
         </div>
         <div id="menu-status"></div>
         <div class="howto">
