@@ -1,0 +1,464 @@
+import * as THREE from 'three';
+import { RAPIER, type Body, type Physics } from './physics.ts';
+import { type Part, boundsOf, freshCutMaterial, hullPoints, meshOfParts, restingCutMaterial, shardMaterial, shatterParts, splitParts, vertexCount } from './slice.ts';
+import type { Effects } from './fx/effects.ts';
+import type { Sfx } from './audio.ts';
+import { heightAt } from './world/terrain.ts';
+
+/**
+ * Everything that can be cut and broken after it first breaks: whole buildings
+ * (fixed until cut loose), the halves and rubble they turn into, and the
+ * pieces of props. Every chunk keeps its mesh as plain parts, so any chunk can
+ * be cut again exactly along a plane, Fruit Ninja style.
+ */
+
+export type Stuff = 'wood' | 'stone' | 'straw' | 'metal';
+
+const DENSITY: Record<Stuff, number> = { wood: 0.45, stone: 0.9, straw: 0.25, metal: 2 };
+const MAX_DYNAMIC = 220;
+
+export interface Chunk {
+  id: number;
+  /** Geometry in the object's local frame (centred on its bounds). */
+  parts: Part[];
+  object: THREE.Group;
+  body: Body;
+  fixed: boolean;
+  stuff: Stuff;
+  colour: THREE.Color;
+  /** Bounding-sphere radius around the object's origin. */
+  radius: number;
+  /** Diagonal of the local bounds. */
+  extent: number;
+  born: number;
+  dieAt: number;
+  /** Seconds into the fade-out, or -1 while alive. */
+  fading: number;
+  /** How many times this material has broken already. */
+  gen: number;
+  owner: 'building' | 'prop';
+  lastSpeed: number;
+  alive: boolean;
+  slipUntil: number;
+}
+
+export interface Blueprint {
+  name: string;
+  /** World-space parts, merged by material. */
+  parts: Part[];
+  stuff: Stuff;
+  colour: THREE.Color;
+}
+
+export interface SpawnOptions {
+  fixed?: boolean;
+  stuff: Stuff;
+  colour: THREE.Color;
+  owner: Chunk['owner'];
+  gen?: number;
+  vel?: THREE.Vector3;
+  angvel?: THREE.Vector3;
+  life?: number;
+  /** Seconds of near-zero friction, so a cut-off top slides off its stump. */
+  slip?: number;
+}
+
+const up = new THREE.Vector3(0, 1, 0);
+let nextId = 1;
+
+interface Snap { t: THREE.Vector3; lv: THREE.Vector3; av: THREE.Vector3; fixed: boolean }
+
+export class Chunks {
+  readonly group = new THREE.Group();
+  readonly list: Chunk[] = [];
+  private byBody = new Map<Body, Chunk>();
+  private time = 0;
+  private blueprints: Blueprint[] = [];
+  private lastCrack = 0;
+  /** Heavy breaks per frame are limited so a chain reaction cannot stall a frame. */
+  private breaksThisFrame = 0;
+
+  constructor(private physics: Physics, private fx: Effects, private sfx: Sfx) {
+    this.group.name = 'chunks';
+  }
+
+  // ---- Buildings ----
+
+  addBuildings(blueprints: Blueprint[]): void {
+    this.blueprints.push(...blueprints);
+    for (const b of blueprints) this.spawn(b.parts, new THREE.Matrix4(), { fixed: true, stuff: b.stuff, colour: b.colour, owner: 'building' });
+  }
+
+  /** Put every building back and clear their rubble. */
+  rebuild(): void {
+    for (const c of [...this.list]) this.retire(c);
+    for (const b of this.blueprints) {
+      const c = this.spawn(b.parts, new THREE.Matrix4(), { fixed: true, stuff: b.stuff, colour: b.colour, owner: 'building' });
+      c.object.scale.setScalar(0.001);
+      c.fading = -2; // grows back in update()
+    }
+  }
+
+  /** Compile the cut and debris materials up front so the first break does not stall a frame. */
+  prewarm(renderer: THREE.WebGLRenderer, camera: THREE.Camera, materials: THREE.Material[]): void {
+    const scene = new THREE.Scene();
+    const geo = new THREE.BoxGeometry(0.01, 0.01, 0.01);
+    for (const m of [freshCutMaterial(), restingCutMaterial(), ...materials.map(shardMaterial)]) scene.add(new THREE.Mesh(geo, m));
+    scene.add(new THREE.AmbientLight());
+    renderer.compile(scene, camera);
+    geo.dispose();
+  }
+
+  // ---- Spawning ----
+
+  /** Make a chunk from parts placed in the world by `frame` (the parts are copied). */
+  spawn(parts: Part[], frame: THREE.Matrix4, o: SpawnOptions): Chunk {
+    const own = parts.map((p) => ({ geometry: p.geometry.clone(), material: p.material }));
+    const box = boundsOf(own);
+    const c = box.getCenter(new THREE.Vector3());
+    for (const p of own) p.geometry.translate(-c.x, -c.y, -c.z);
+    const extent = box.getSize(new THREE.Vector3()).length();
+    let radius = 0;
+    for (const p of own) { p.geometry.computeBoundingSphere(); radius = Math.max(radius, p.geometry.boundingSphere!.center.length() + p.geometry.boundingSphere!.radius); }
+    const pos = new THREE.Vector3(), rot = new THREE.Quaternion(), scl = new THREE.Vector3();
+    frame.decompose(pos, rot, scl);
+    const world = c.clone().applyMatrix4(frame);
+    const object = meshOfParts(own);
+    object.position.copy(world);
+    object.quaternion.copy(rot);
+    this.group.add(object);
+
+    const desc = o.fixed ? RAPIER.RigidBodyDesc.fixed() : RAPIER.RigidBodyDesc.dynamic().setLinearDamping(0.06).setAngularDamping(0.3).setCcdEnabled(extent < 1.5);
+    desc.setTranslation(world.x, world.y, world.z).setRotation(rot);
+    const rb = this.physics.world.createRigidBody(desc);
+    const pts = hullPoints(own, 48);
+    const hull = pts.length >= 12 ? RAPIER.ColliderDesc.convexHull(pts) : null;
+    const size = box.getSize(new THREE.Vector3());
+    const col = (hull ?? RAPIER.ColliderDesc.cuboid(Math.max(0.05, size.x / 2), Math.max(0.05, size.y / 2), Math.max(0.05, size.z / 2)))
+      .setDensity(DENSITY[o.stuff]).setFriction(o.slip ? 0.06 : 0.85).setRestitution(0.08);
+    this.physics.world.createCollider(col, rb);
+    if (!o.fixed) {
+      if (o.vel) rb.setLinvel({ x: o.vel.x, y: o.vel.y, z: o.vel.z }, true);
+      if (o.angvel) rb.setAngvel({ x: o.angvel.x, y: o.angvel.y, z: o.angvel.z }, true);
+    }
+    const body = this.physics.register({ body: rb, object, kind: 'chunk', ref: null });
+    const life = o.fixed ? Infinity : o.life ?? (extent > 4 ? 10 + Math.random() * 4 : extent > 1.5 ? 6 + Math.random() * 3 : 3 + Math.random() * 2.5);
+    const chunk: Chunk = {
+      id: nextId++, parts: own, object, body, fixed: !!o.fixed, stuff: o.stuff, colour: o.colour, radius, extent,
+      born: this.time, dieAt: this.time + life, fading: -1, gen: o.gen ?? 0, owner: o.owner, lastSpeed: o.vel?.length() ?? 0, alive: true,
+      slipUntil: o.slip ? this.time + o.slip : 0,
+    };
+    body.ref = chunk;
+    this.list.push(chunk);
+    this.byBody.set(body, chunk);
+    this.cap();
+    return chunk;
+  }
+
+  /** Too many loose pieces: the oldest small ones start fading. */
+  private cap(): void {
+    let dynamic = 0;
+    for (const c of this.list) if (!c.fixed && c.fading < 0) dynamic++;
+    if (dynamic <= MAX_DYNAMIC) return;
+    const victims = this.list.filter((c) => !c.fixed && c.fading < 0).sort((a, b) => a.extent - b.extent || a.born - b.born);
+    for (let i = 0; i < dynamic - MAX_DYNAMIC; i++) victims[i]!.dieAt = this.time;
+  }
+
+  chunkOf(b: Body): Chunk | undefined { return this.byBody.get(b); }
+
+  /** World matrix of a chunk's current pose (from physics, not the interpolated mesh). */
+  private frameOf(c: Chunk): THREE.Matrix4 {
+    const t = c.body.body.translation(), r = c.body.body.rotation();
+    return new THREE.Matrix4().compose(new THREE.Vector3(t.x, t.y, t.z), new THREE.Quaternion(r.x, r.y, r.z, r.w), new THREE.Vector3(1, 1, 1));
+  }
+
+  centre(c: Chunk): THREE.Vector3 {
+    const t = c.body.body.translation();
+    return new THREE.Vector3(t.x, t.y, t.z);
+  }
+
+  /** Live chunks whose bounding sphere reaches into the sphere. */
+  near(p: THREE.Vector3, radius: number): Chunk[] {
+    const out: Chunk[] = [];
+    for (const c of this.list) {
+      if (!c.alive || c.fading !== -1) continue;
+      const t = c.body.body.translation();
+      const dx = t.x - p.x, dy = t.y - p.y, dz = t.z - p.z;
+      const r = radius + c.radius;
+      if (dx * dx + dy * dy + dz * dz < r * r) out.push(c);
+    }
+    return out;
+  }
+
+  /** Motion of a chunk, read before its body is removed. */
+  private snap(c: Chunk): Snap {
+    const rb = c.body.body, t = rb.translation(), lv = rb.linvel(), av = rb.angvel();
+    return { t: new THREE.Vector3(t.x, t.y, t.z), lv: new THREE.Vector3(lv.x, lv.y, lv.z), av: new THREE.Vector3(av.x, av.y, av.z), fixed: c.fixed };
+  }
+
+  /** Velocity of a point riding on a chunk. */
+  private pointVelocity(s: Snap, p: THREE.Vector3): THREE.Vector3 {
+    if (s.fixed) return new THREE.Vector3();
+    return s.lv.clone().add(s.av.clone().cross(p.clone().sub(s.t)));
+  }
+
+  private grounded(parts: Part[], frame: THREE.Matrix4): boolean {
+    const box = boundsOf(parts).applyMatrix4(frame);
+    const c = box.getCenter(new THREE.Vector3());
+    const ground = Math.min(heightAt(c.x, c.z), heightAt(box.min.x, box.min.z), heightAt(box.max.x, box.max.z));
+    return box.min.y < ground + 0.45;
+  }
+
+  private volume(parts: Part[]): number {
+    const s = boundsOf(parts).getSize(new THREE.Vector3());
+    return Math.max(1e-4, s.x * s.y * s.z);
+  }
+
+  // ---- Breaking ----
+
+  /**
+   * Cut a chunk in two along a world plane. A cut through a standing building
+   * leaves the grounded stump standing; whatever is cut loose slides and falls.
+   * Returns the new chunks, or null when the plane missed the mesh.
+   */
+  cut(c: Chunk, plane: THREE.Plane, dv: THREE.Vector3, apart: number, swipe?: THREE.Vector3): Chunk[] | null {
+    if (!c.alive) return null;
+    const frame = this.frameOf(c);
+    const inv = frame.clone().invert();
+    const local = plane.clone().applyMatrix4(inv);
+    const glow = freshCutMaterial(new THREE.Color(0.55, 0.85, 1.6));
+    const [a, b] = splitParts(c.parts, local, glow);
+    if (vertexCount(a) < 9 || vertexCount(b) < 9) return null;
+    const sn = this.snap(c);
+    this.retire(c);
+    const n = plane.normal;
+    const out: Chunk[] = [];
+    const va = this.volume(a), vb = this.volume(b);
+    const aGround = c.fixed && this.grounded(a, frame), bGround = c.fixed && this.grounded(b, frame);
+    const horizontal = Math.abs(n.y) > 0.55;
+    // Which halves stay planted.
+    let aFixed = false, bFixed = false;
+    if (c.fixed) {
+      if (horizontal) {
+        // The lower half (opposite the normal's up side) is the stump.
+        if (n.y > 0) bFixed = bGround; else aFixed = aGround;
+      } else {
+        const share = va / (va + vb);
+        if (share < 0.3) bFixed = bGround;
+        else if (share > 0.7) aFixed = aGround;
+        // Otherwise both halves topple apart.
+      }
+    }
+    const centreOfMass = sn.t;
+    for (const [parts, sign, fixed, vol] of [[a, 1, aFixed, va], [b, -1, bFixed, vb]] as const) {
+      const box = boundsOf(parts);
+      const mid = box.getCenter(new THREE.Vector3()).applyMatrix4(frame);
+      const inherit = this.pointVelocity(sn, mid);
+      // Big pieces get a gentler shove; small ones fly.
+      const size = box.getSize(new THREE.Vector3()).length();
+      const k = Math.min(1, 3 / Math.max(1, size));
+      const vel = inherit.addScaledVector(dv, k).addScaledVector(n, sign * apart * (0.4 + 0.6 * k));
+      let angvel = new THREE.Vector3();
+      if (c.fixed && !fixed) {
+        if (horizontal) {
+          // The loose top slides down the slope of the cut (or along the swipe when
+          // the cut is level) and tips over the edge, across the player's view.
+          const downhill = up.clone().negate().addScaledVector(n, n.y).setY(0);
+          const slide = downhill.lengthSq() > 0.04 ? downhill : (swipe ?? dv).clone().setY(0);
+          if (slide.lengthSq() < 0.01) slide.set(1, 0, 0);
+          slide.normalize();
+          vel.addScaledVector(slide, 5 + 3 * k).add(new THREE.Vector3(0, 1.5, 0));
+          angvel = new THREE.Vector3().crossVectors(up, slide).multiplyScalar(0.7 + k);
+        } else {
+          // Halves fall away from the cut like a split log.
+          const away = n.clone().setY(0).normalize().multiplyScalar(sign);
+          angvel = new THREE.Vector3().crossVectors(up, away).multiplyScalar(1.1 + 0.6 * k);
+          vel.addScaledVector(away, 2.2).add(new THREE.Vector3(0, 1.2, 0));
+        }
+      } else if (!fixed) {
+        angvel = sn.av.clone()
+          .add(new THREE.Vector3((Math.random() - 0.5) * 4, (Math.random() - 0.5) * 4, (Math.random() - 0.5) * 4).multiplyScalar(k));
+      }
+      void vol;
+      out.push(this.spawn(parts, frame, { fixed, stuff: c.stuff, colour: c.colour, owner: c.owner, gen: c.gen + 1, vel, angvel, slip: c.fixed && !fixed ? 1.4 : 0 }));
+    }
+    // Sparks and dust along the cut, where it meets the mesh.
+    const at = plane.projectPoint(centreOfMass, new THREE.Vector3());
+    this.fx.sparks(at, new THREE.Color(1.2, 2.2, 3.6), 30, 10, 0.35);
+    this.fx.dust(at, Math.min(4, c.extent * 0.25), 10, this.dustColour(c));
+    this.crack(c.stuff, 0.9, at);
+    return out;
+  }
+
+  /** Break a chunk into `count` pieces that burst away from `from`. */
+  shatter(c: Chunk, from: THREE.Vector3, count: number, dv: THREE.Vector3, burst: number): Chunk[] {
+    if (!c.alive) return [];
+    const frame = this.frameOf(c);
+    const pieces = shatterParts(c.parts, count, undefined, freshCutMaterial());
+    const sn = this.snap(c);
+    this.retire(c);
+    const out: Chunk[] = [];
+    for (const parts of pieces) out.push(this.spawnFlying(c, sn, parts, frame, from, dv, burst));
+    this.fx.chips(sn.t, c.colour, 20, 6 + burst * 0.5);
+    this.fx.dust(sn.t, Math.min(5, c.extent * 0.35), 14, this.dustColour(c));
+    this.crack(c.stuff, 1, sn.t);
+    return out;
+  }
+
+  private spawnFlying(c: Chunk, sn: Snap, parts: Part[], frame: THREE.Matrix4, from: THREE.Vector3, dv: THREE.Vector3, burst: number): Chunk {
+    const mid = boundsOf(parts).getCenter(new THREE.Vector3()).applyMatrix4(frame);
+    const out = mid.clone().sub(from);
+    const d = out.length();
+    out.normalize();
+    out.y = Math.abs(out.y) * 0.6 + 0.4;
+    out.normalize();
+    const near = 1 / (1 + d * 0.15);
+    const vel = this.pointVelocity(sn, mid).add(dv).addScaledVector(out, burst * (0.5 + Math.random() * 0.7) * near);
+    vel.x += (Math.random() - 0.5) * burst * 0.25;
+    vel.z += (Math.random() - 0.5) * burst * 0.25;
+    const spin = 3 + burst * 0.4;
+    const angvel = new THREE.Vector3((Math.random() - 0.5) * spin, (Math.random() - 0.5) * spin, (Math.random() - 0.5) * spin);
+    return this.spawn(parts, frame, { stuff: c.stuff, colour: c.colour, owner: c.owner, gen: c.gen + 1, vel, angvel });
+  }
+
+  /**
+   * Blow a hole: the box of half-size `half` around `at` is cut out of the chunk
+   * and shattered outward; the rest stays as separate pieces, and any piece
+   * that no longer touches the ground falls.
+   */
+  carve(c: Chunk, at: THREE.Vector3, half: THREE.Vector3, yaw: number, dv: THREE.Vector3, burst: number, count: number): Chunk[] {
+    if (!c.alive) return [];
+    const frame = this.frameOf(c);
+    const inv = frame.clone().invert();
+    const rot = new THREE.Quaternion().setFromAxisAngle(up, yaw);
+    const axes = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, 1, 0)].map((v) => v.applyQuaternion(rot));
+    const halves = [half.x, half.z, half.y];
+    const glow = freshCutMaterial();
+    let inside = c.parts;
+    const rest: Part[][] = [];
+    let carvedAny = false;
+    for (let i = 0; i < 3; i++) for (const s of [1, -1]) {
+      const n = axes[i]!.clone().multiplyScalar(s);
+      const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(n, at.clone().addScaledVector(n, halves[i]!)).applyMatrix4(inv);
+      const [outside, inner] = splitParts(inside, plane, glow);
+      if (vertexCount(inner) < 9) { inside = []; break; }
+      if (vertexCount(outside) >= 9) { rest.push(outside); carvedAny = true; }
+      inside = inner;
+    }
+    if (vertexCount(inside) < 9) return [];
+    if (!carvedAny && c.extent > 6) {
+      // The box swallowed a whole big chunk: still break it, just in more pieces.
+      count = Math.max(count, 10);
+    }
+    const sn = this.snap(c);
+    this.retire(c);
+    const out: Chunk[] = [];
+    for (const parts of rest) {
+      const fixed = c.fixed && this.grounded(parts, frame);
+      const vel = fixed ? undefined : this.pointVelocity(sn, boundsOf(parts).getCenter(new THREE.Vector3()).applyMatrix4(frame)).addScaledVector(dv, 0.15);
+      out.push(this.spawn(parts, frame, { fixed, stuff: c.stuff, colour: c.colour, owner: c.owner, gen: c.gen + 1, vel }));
+    }
+    for (const parts of shatterParts(inside, count, undefined, glow)) out.push(this.spawnFlying(c, sn, parts, frame, at, dv, burst));
+    this.fx.chips(at, c.colour, 40, 8 + burst * 0.4);
+    this.fx.dust(at, Math.min(6, half.length()), 24, this.dustColour(c));
+    this.crack(c.stuff, 1, at);
+    return out;
+  }
+
+  /** Shove a loose chunk (fixed ones do not move). */
+  push(c: Chunk, dv: THREE.Vector3, spin = 1): void {
+    if (c.fixed || !c.alive) return;
+    const rb = c.body.body;
+    const m = rb.mass();
+    rb.wakeUp();
+    rb.applyImpulse({ x: dv.x * m, y: dv.y * m, z: dv.z * m }, true);
+    const s = spin * Math.min(6, dv.length() * 0.4);
+    const av = rb.angvel();
+    rb.setAngvel({ x: av.x + (Math.random() - 0.5) * s, y: av.y + (Math.random() - 0.5) * s, z: av.z + (Math.random() - 0.5) * s }, true);
+  }
+
+  private dustColour(c: Chunk): THREE.Color {
+    return c.stuff === 'straw' ? new THREE.Color(0.72, 0.62, 0.32) : c.colour.clone().lerp(new THREE.Color(0.62, 0.58, 0.52), 0.6);
+  }
+
+  private crack(stuff: Stuff, strength: number, at: THREE.Vector3): void {
+    if (this.time - this.lastCrack < 0.05) return;
+    this.lastCrack = this.time;
+    this.sfx.crack(stuff, strength, at);
+  }
+
+  private retire(c: Chunk): void {
+    if (!c.alive) return;
+    c.alive = false;
+    this.physics.remove(c.body);
+    this.byBody.delete(c.body);
+    this.group.remove(c.object);
+    for (const p of c.parts) p.geometry.dispose();
+    const i = this.list.indexOf(c);
+    if (i >= 0) this.list.splice(i, 1);
+  }
+
+  // ---- Per frame ----
+
+  update(dt: number): void {
+    this.time += dt;
+    this.breaksThisFrame = 0;
+    for (let i = this.list.length - 1; i >= 0; i--) {
+      const c = this.list[i];
+      if (!c) continue;
+      // Rebuilt buildings grow back with a quick overshoot.
+      if (c.fading === -2) {
+        const t = (this.time - c.born) / 0.7;
+        const k = t >= 1 ? 1 : 1 + Math.sin(t * Math.PI * 1.5) * Math.exp(-t * 4) * 0.12 - (1 - t) ** 3;
+        c.object.scale.setScalar(Math.max(0.001, k));
+        if (t >= 1) { c.object.scale.setScalar(1); c.fading = -1; }
+        continue;
+      }
+      if (c.fading >= 0) {
+        c.fading += dt;
+        const big = c.extent > 2.5;
+        if (big) {
+          // Large rubble sinks into the ground in a cloud of dust.
+          c.object.position.y -= dt * (0.4 + c.fading * 1.6);
+          if (Math.random() < dt * 12) this.fx.dust(c.object.position.clone().setY(heightAt(c.object.position.x, c.object.position.z) + 0.3), Math.min(3, c.extent * 0.3), 3, this.dustColour(c));
+        } else {
+          const k = Math.max(0, 1 - c.fading / 0.5);
+          c.object.scale.setScalar(k * k * (3 - 2 * k) + 1e-3);
+        }
+        if (c.fading > (big ? 2.2 : 0.5)) {
+          this.group.remove(c.object);
+          for (const p of c.parts) p.geometry.dispose();
+          this.list.splice(i, 1);
+        }
+        continue;
+      }
+      if (c.fixed) continue;
+      const rb = c.body.body;
+      if (c.slipUntil && this.time > c.slipUntil) {
+        c.slipUntil = 0;
+        for (let k = 0; k < rb.numColliders(); k++) rb.collider(k).setFriction(0.85);
+      }
+      const t = rb.translation();
+      if (t.y < -30) c.dieAt = this.time;
+      if (this.time >= c.dieAt) {
+        // Fade out: stop simulating and let the mesh go.
+        c.alive = false;
+        this.physics.remove(c.body);
+        this.byBody.delete(c.body);
+        c.fading = 0;
+        continue;
+      }
+      // Big pieces that slam into something crumble.
+      const v = rb.linvel();
+      const speed = Math.hypot(v.x, v.y, v.z);
+      if (c.extent > 2.2 && c.gen < 4 && this.time - c.born > 0.2 && c.lastSpeed - speed > 6.5 && this.breaksThisFrame < 1) {
+        this.breaksThisFrame++;
+        const at = this.centre(c);
+        this.fx.shake(Math.min(0.5, c.extent * 0.05));
+        this.shatter(c, at.clone().setY(at.y - c.extent * 0.3), Math.min(9, Math.max(3, Math.round(c.extent * 0.9))), new THREE.Vector3(v.x, v.y, v.z).multiplyScalar(0.25), 3.5);
+        continue;
+      }
+      c.lastSpeed = speed;
+    }
+  }
+}

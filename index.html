@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Wizard</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M32 4 46 52H18Z' fill='%236b3fd4'/%3E%3Crect x='10' y='50' width='44' height='8' rx='3' fill='%234a2a99'/%3E%3Ccircle cx='38' cy='26' r='4' fill='%23ffd76a'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <canvas id="game"></canvas>
+
+    <div id="hud" class="hidden">
+      <div id="spellbar"></div>
+      <div id="crosshair"></div>
+      <div id="cast-name"></div>
+      <div id="hints">
+        <span><b>V</b> view</span>
+        <span><b>R</b> reset</span>
+        <span><b>H</b> camera</span>
+        <span><b>J</b> switch hand</span>
+        <span><b>J</b> swap hand</span>
+        <span><b>M</b> sound</span>
+        <span><b>Esc</b> menu</span>
+      </div>
+      <div id="cam-wrap">
+        <canvas id="cam"></canvas>
+        <div id="cam-label">No hand</div>
+      </div>
+    </div>
+
+    <div id="menu">
+      <div class="card">
+        <h1>Wizard</h1>
+        <p class="sub">Raise your hand to the webcam and cast spells.</p>
+        <div class="buttons">
+          <button id="play-hand" class="primary">Play with hand tracking</button>
+          <button id="play-mouse">Play with mouse only</button>
+        </div>
+        <div class="hand-pick">
+          <span class="hand-title">Casting hand</span>
+          <div class="seg" id="hand-seg" role="radiogroup" aria-label="Casting hand">
+            <i class="thumb"></i>
+            <button type="button" role="radio" data-hand="left">Left</button>
+            <button type="button" role="radio" data-hand="right">Right</button>
+          </div>
+          <span class="hand-hint">Wrong hand tracked? Your camera may be mirrored, pick the other one. <b>J</b> switches in game.</span>
+        </div>
+        <div id="menu-status"></div>
+        <div class="howto">
+          <div><b>Cleave</b><span>Swipe an open hand fast</span><kbd>1</kbd></div>
+          <div><b>Fireball</b><span>Point a finger and flick it</span><kbd>2</kbd></div>
+          <div><b>Force Push</b><span>Push an open palm at the camera</span><kbd>3</kbd></div>
+          <div><b>Meteor</b><span>Make a fist and slam it down</span><kbd>4</kbd></div>
+        </div>
+        <p class="keys">WASD move · Shift run · Space jump · Mouse look · Click cleave · Right-click fireball</p>
+      </div>
+    </div>
+
+    <div id="loading"><div class="bar"><i></i></div><span>Summoning the world…</span></div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
