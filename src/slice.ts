@@ -319,8 +319,8 @@ export function splitParts(parts: Part[], plane: THREE.Plane, cap: THREE.Materia
   const a: Part[] = [], b: Part[] = [];
   const segs: Segments = [];
   for (const p of parts) {
-    // Caps are flat; their own cut edges add nothing new to the next cap.
-    const [ga, gb] = clipGeometry(p.geometry, plane, p.material === cap || p.material === restingCut || coolingCuts.some((c) => c.m === p.material) ? [] : segs);
+    // Every solid's boundary edges on the plane (including earlier caps) make up the new cross-section.
+    const [ga, gb] = clipGeometry(p.geometry, plane, segs);
     if (ga) a.push({ geometry: ga, material: p.material });
     if (gb) b.push({ geometry: gb, material: p.material });
   }

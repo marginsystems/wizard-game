@@ -49,6 +49,8 @@ export class HandTracker {
   /** Follow the other hand instead (for cameras that mirror their own feed). */
   swapHand(): void {
     this.followLabel = this.followLabel === 'Left' ? 'Right' : 'Left';
+    // Drop the recognizer's history so the jump between palms cannot read as a gesture.
+    for (const l of this.listeners) l(null);
     try { localStorage.setItem('wizard.followLabel', this.followLabel); } catch { /* ignore */ }
   }
 

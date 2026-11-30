@@ -67,8 +67,13 @@ export class Ground {
   /** Dig a crater: bowl, raised rim, scorched soil, no grass inside. */
   addCrater(x: number, z: number, r: number, depth: number): void {
     const c: Crater = { x, z, r, depth, rim: r * 0.14 };
+    if (craters.length >= MAX_CRATERS) {
+      // Evicting the oldest crater: rebuild from the base so its dent, scorch and height field go too.
+      const keep = craters.slice(1);
+      this.reset();
+      for (const k of keep) this.addCrater(k.x, k.z, k.r, k.depth);
+    }
     craters.push(c);
-    if (craters.length > MAX_CRATERS) craters.shift();
     this.apply(x - r * 2.2, z - r * 2.2, x + r * 2.2, z + r * 2.2, c);
   }
 
