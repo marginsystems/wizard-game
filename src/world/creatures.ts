@@ -1,0 +1,826 @@
+import * as THREE from 'three';
+import { heightAt, STREAM_HALF_WIDTH, streamInfo } from './terrain.ts';
+import { mulberry32, damp } from '../util.ts';
+import type { Effects } from '../fx/effects.ts';
+import { randomInSphere } from '../fx/effects.ts';
+import type { Sfx } from '../audio.ts';
+import type { SpellKind } from '../hand/gestures.ts';
+
+export interface CreatureEvent {
+  banner: string;
+  colour: string;
+}
+
+interface Sheep {
+  root: THREE.Group;
+  body: THREE.Group;
+  woolGroup: THREE.Group;
+  head: THREE.Group;
+  legs: THREE.Mesh[];
+  eyes: THREE.Mesh[];
+  golden: boolean;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  rotY: number;
+  spin: THREE.Vector3;
+  home: THREE.Vector3;
+  target: THREE.Vector3;
+  state: 'graze' | 'wander' | 'flee' | 'flying';
+  timer: number;
+  shearedUntil: number;
+  electroUntil: number;
+  hopPhase: number;
+  baaCooldown: number;
+}
+
+interface Chicken {
+  root: THREE.Group;
+  leftWing: THREE.Mesh;
+  rightWing: THREE.Mesh;
+  head: THREE.Group;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  rotY: number;
+  home: THREE.Vector3;
+  target: THREE.Vector3;
+  state: 'peck' | 'walk' | 'flutter';
+  timer: number;
+  flapPhase: number;
+  cluckCooldown: number;
+}
+
+interface Guardian {
+  root: THREE.Group;
+  torso: THREE.Group;
+  head: THREE.Group;
+  leftArm: THREE.Group;
+  rightArm: THREE.Group;
+  leftLeg: THREE.Mesh;
+  rightLeg: THREE.Mesh;
+  eyeMat: THREE.MeshStandardMaterial;
+  coreMat: THREE.MeshStandardMaterial;
+  home: THREE.Vector3;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  rotY: number;
+  hp: number;
+  maxHp: number;
+  state: 'sleep' | 'wake' | 'chase' | 'stagger' | 'dead';
+  timer: number;
+  walkPhase: number;
+  lastStepSign: number;
+  hitFlash: number;
+}
+
+/**
+ * Living reactive valley creatures:
+ *  - 14 fluffy cartoon meadow sheep (including 1 rare Golden Sheep!) that graze,
+ *    flee, launch tumbling through the sky on blasts, get electro-puffed by
+ *    Lightning, and get cartoon-sheared into skinny pink sheep by Cleave!
+ *  - 8 feisty village chickens that peck and explode into fluttering feathers
+ *    when startled or blasted.
+ *  - 1 slumbering Ancient Stone Guardian near the ruins who wakes with fiery eyes
+ *    when disturbed, stomps toward you, and shatters into glowing rune crystals!
+ */
+export class ValleyCreatures {
+  readonly group = new THREE.Group();
+  onEvent: ((ev: CreatureEvent) => void) | null = null;
+  private sheep: Sheep[] = [];
+  private chickens: Chicken[] = [];
+  private guardian: Guardian;
+  private time = 0;
+
+  constructor(private fx: Effects, private sfx: Sfx) {
+    this.group.name = 'creatures';
+    const rand = mulberry32(2026);
+    this.spawnSheep(rand);
+    this.spawnChickens(rand);
+    this.guardian = this.createGuardian(15, -10);
+    this.group.add(this.guardian.root);
+  }
+
+  // ---- Sheep ---------------------------------------------------------------
+
+  private spawnSheep(rand: () => number): void {
+    const woolMat = new THREE.MeshStandardMaterial({ color: 0xf6f3ea, roughness: 0.94 });
+    const goldWoolMat = new THREE.MeshStandardMaterial({ color: 0xffd84d, emissive: 0xffa818, emissiveIntensity: 0.55, roughness: 0.35, metalness: 0.45 });
+    const pinkMat = new THREE.MeshStandardMaterial({ color: 0xffb3c1, roughness: 0.85 });
+    const darkMat = new THREE.MeshStandardMaterial({ color: 0x26232a, roughness: 0.85 });
+    const eyeWhite = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const pupilMat = new THREE.MeshBasicMaterial({ color: 0x111111 });
+
+    // Pastures dotted around spawn meadow, windmill, cottage, and ruins!
+    const spots: [number, number][] = [
+      [-6, 22], [-9, 19], [-4, 17], [7, 21], [10, 18], [5, 13],
+      [-18, 10], [-21, 6], [-16, 1], [15, 7], [18, 3], [12, -2],
+      [-2, -4], [7, -11],
+    ];
+    spots.forEach(([x, z], idx) => {
+      const golden = idx === 3; // One shimmering rare Golden Sheep right near the sunlit path!
+      const root = new THREE.Group();
+      const body = new THREE.Group();
+      body.position.y = 0.56;
+      root.add(body);
+
+      // Skinny pink shorn body underneath (only visible when Cleave shears off the wool!)
+      const pinkBody = new THREE.Mesh(new THREE.CapsuleGeometry(0.24, 0.48, 6, 10), pinkMat);
+      pinkBody.rotation.z = Math.PI / 2;
+      pinkBody.rotation.y = Math.PI / 2;
+      pinkBody.castShadow = true;
+      body.add(pinkBody);
+
+      // Fluffy cloud wool puffs!
+      const woolGroup = new THREE.Group();
+      const wm = golden ? goldWoolMat : woolMat;
+      const puffs: [number, number, number, number][] = [
+        [0, 0.04, 0, 0.44], [0, 0.06, 0.28, 0.36], [0, 0.05, -0.28, 0.35],
+        [0.24, 0.06, 0.08, 0.3], [-0.24, 0.06, 0.08, 0.3],
+        [0.22, 0.04, -0.14, 0.28], [-0.22, 0.04, -0.14, 0.28],
+        [0, 0.25, 0.02, 0.32], [0, 0.02, -0.46, 0.16], // cute cotton tail!
+      ];
+      for (const [px, py, pz, r] of puffs) {
+        const m = new THREE.Mesh(new THREE.IcosahedronGeometry(r, 1), wm);
+        m.position.set(px, py, pz);
+        m.castShadow = true;
+        m.receiveShadow = true;
+        woolGroup.add(m);
+      }
+      body.add(woolGroup);
+
+      // Cute articulated head with floppy ears & big expressive cartoon eyes
+      const head = new THREE.Group();
+      head.position.set(0, 0.22, 0.52);
+      const skull = new THREE.Mesh(new THREE.SphereGeometry(0.22, 10, 8), darkMat);
+      skull.scale.set(0.95, 0.9, 1.25);
+      skull.castShadow = true;
+      head.add(skull);
+      const topTuft = new THREE.Mesh(new THREE.IcosahedronGeometry(0.15, 1), wm);
+      topTuft.position.set(0, 0.18, -0.02);
+      head.add(topTuft);
+      for (const s of [-1, 1]) {
+        const ear = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.07, 0.09), darkMat);
+        ear.position.set(s * 0.22, 0.05, -0.04);
+        ear.rotation.z = -s * 0.45;
+        head.add(ear);
+      }
+      const eyes: THREE.Mesh[] = [];
+      for (const s of [-1, 1]) {
+        const ew = new THREE.Mesh(new THREE.SphereGeometry(0.065, 8, 6), eyeWhite);
+        ew.position.set(s * 0.12, 0.06, 0.18);
+        const ep = new THREE.Mesh(new THREE.SphereGeometry(0.036, 6, 6), pupilMat);
+        ep.position.set(0, 0, 0.048);
+        ew.add(ep);
+        head.add(ew);
+        eyes.push(ew);
+      }
+      body.add(head);
+
+      // 4 little legs
+      const legs: THREE.Mesh[] = [];
+      const legGeo = new THREE.CylinderGeometry(0.055, 0.045, 0.48, 6);
+      legGeo.translate(0, -0.24, 0);
+      for (const [lx, lz] of [[-0.18, 0.24], [0.18, 0.24], [-0.18, -0.24], [0.18, -0.24]] as const) {
+        const leg = new THREE.Mesh(legGeo, darkMat);
+        leg.position.set(lx, -0.08, lz);
+        leg.castShadow = true;
+        body.add(leg);
+        legs.push(leg);
+      }
+
+      const y = heightAt(x, z);
+      const pos = new THREE.Vector3(x, y, z);
+      root.position.copy(pos);
+      const rotY = rand() * Math.PI * 2;
+      root.rotation.y = rotY;
+      this.group.add(root);
+
+      this.sheep.push({
+        root, body, woolGroup, head, legs, eyes, golden,
+        pos, vel: new THREE.Vector3(), rotY, spin: new THREE.Vector3(),
+        home: pos.clone(), target: pos.clone(),
+        state: rand() < 0.5 ? 'graze' : 'wander',
+        timer: 1 + rand() * 4,
+        shearedUntil: 0, electroUntil: 0,
+        hopPhase: rand() * Math.PI * 2,
+        baaCooldown: 2 + rand() * 8,
+      });
+    });
+  }
+
+  // ---- Chickens ------------------------------------------------------------
+
+  private spawnChickens(rand: () => number): void {
+    const whiteMat = new THREE.MeshStandardMaterial({ color: 0xfff8eb, roughness: 0.9 });
+    const rustMat = new THREE.MeshStandardMaterial({ color: 0xc97b42, roughness: 0.9 });
+    const redMat = new THREE.MeshStandardMaterial({ color: 0xe63232, roughness: 0.65 });
+    const beakMat = new THREE.MeshStandardMaterial({ color: 0xffaa24, roughness: 0.6 });
+
+    const spots: [number, number][] = [
+      [-6, -7], [-11, -8], [-4, -10], [2, -9], [-14, -12], [5, -14], [-8, -3], [1, -5],
+    ];
+    spots.forEach(([x, z], idx) => {
+      const root = new THREE.Group();
+      const bodyMat = idx % 3 === 0 ? rustMat : whiteMat;
+      const body = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 8), bodyMat);
+      body.scale.set(0.85, 0.85, 1.2);
+      body.position.y = 0.32;
+      body.castShadow = true;
+      root.add(body);
+
+      const tail = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.25, 6), bodyMat);
+      tail.position.set(0, 0.44, -0.26);
+      tail.rotation.x = -0.65;
+      root.add(tail);
+
+      const head = new THREE.Group();
+      head.position.set(0, 0.52, 0.22);
+      const skull = new THREE.Mesh(new THREE.SphereGeometry(0.13, 8, 8), bodyMat);
+      const comb = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.11, 0.14), redMat);
+      comb.position.set(0, 0.12, 0);
+      const beak = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.12, 5), beakMat);
+      beak.rotation.x = Math.PI / 2;
+      beak.position.set(0, -0.01, 0.14);
+      const wattle = new THREE.Mesh(new THREE.SphereGeometry(0.035, 6, 6), redMat);
+      wattle.position.set(0, -0.09, 0.1);
+      head.add(skull, comb, beak, wattle);
+      root.add(head);
+
+      const wingGeo = new THREE.BoxGeometry(0.05, 0.16, 0.26);
+      const leftWing = new THREE.Mesh(wingGeo, bodyMat);
+      leftWing.position.set(-0.22, 0.34, 0);
+      const rightWing = new THREE.Mesh(wingGeo, bodyMat);
+      rightWing.position.set(0.22, 0.34, 0);
+      root.add(leftWing, rightWing);
+
+      const y = heightAt(x, z);
+      const pos = new THREE.Vector3(x, y, z);
+      root.position.copy(pos);
+      const rotY = rand() * Math.PI * 2;
+      root.rotation.y = rotY;
+      this.group.add(root);
+
+      this.chickens.push({
+        root, leftWing, rightWing, head,
+        pos, vel: new THREE.Vector3(), rotY,
+        home: pos.clone(), target: pos.clone(),
+        state: 'peck', timer: 1 + rand() * 3,
+        flapPhase: rand() * Math.PI * 2,
+        cluckCooldown: 2 + rand() * 6,
+      });
+    });
+  }
+
+  // ---- Slumbering Ancient Stone Guardian Golem -----------------------------
+
+  private createGuardian(x: number, z: number): Guardian {
+    const root = new THREE.Group();
+    const stoneMat = new THREE.MeshStandardMaterial({ color: 0x6f7276, roughness: 0.92, flatShading: true });
+    const mossMat = new THREE.MeshStandardMaterial({ color: 0x4f7842, roughness: 0.95, flatShading: true });
+    const eyeMat = new THREE.MeshStandardMaterial({ color: 0x78e2ff, emissive: 0x3eb8ff, emissiveIntensity: 1.4, roughness: 0.2 });
+    const coreMat = new THREE.MeshStandardMaterial({ color: 0x9ceeff, emissive: 0x48c6ff, emissiveIntensity: 1.8, roughness: 0.2 });
+
+    const leftLeg = new THREE.Mesh(new THREE.BoxGeometry(0.68, 1.35, 0.72), stoneMat);
+    leftLeg.position.set(-0.58, 0.68, 0);
+    leftLeg.castShadow = leftLeg.receiveShadow = true;
+    const rightLeg = new THREE.Mesh(new THREE.BoxGeometry(0.68, 1.35, 0.72), stoneMat);
+    rightLeg.position.set(0.58, 0.68, 0);
+    rightLeg.castShadow = rightLeg.receiveShadow = true;
+    root.add(leftLeg, rightLeg);
+
+    const torso = new THREE.Group();
+    torso.position.y = 1.45;
+    const chest = new THREE.Mesh(new THREE.DodecahedronGeometry(1.18, 0), stoneMat);
+    chest.scale.set(1.12, 1.05, 0.85);
+    chest.position.y = 0.85;
+    chest.castShadow = chest.receiveShadow = true;
+    const mossCap = new THREE.Mesh(new THREE.DodecahedronGeometry(0.95, 0), mossMat);
+    mossCap.scale.set(1.25, 0.45, 0.95);
+    mossCap.position.set(0, 1.55, -0.05);
+    const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.36, 0), coreMat);
+    core.position.set(0, 0.95, 0.88);
+    torso.add(chest, mossCap, core);
+
+    const head = new THREE.Group();
+    head.position.set(0, 1.95, 0.25);
+    const cranium = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.82, 0.88), stoneMat);
+    cranium.castShadow = true;
+    const brow = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.22, 0.98), mossMat);
+    brow.position.y = 0.38;
+    head.add(cranium, brow);
+    for (const s of [-1, 1]) {
+      const eye = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.13, 0.14), eyeMat);
+      eye.position.set(s * 0.23, 0.04, 0.42);
+      head.add(eye);
+    }
+    torso.add(head);
+
+    const makeArm = (side: number): THREE.Group => {
+      const arm = new THREE.Group();
+      arm.position.set(side * 1.48, 1.35, 0);
+      const shoulder = new THREE.Mesh(new THREE.DodecahedronGeometry(0.55, 0), mossMat);
+      shoulder.castShadow = true;
+      const forearm = new THREE.Mesh(new THREE.BoxGeometry(0.68, 1.48, 0.72), stoneMat);
+      forearm.position.set(side * 0.08, -0.92, 0.1);
+      forearm.castShadow = true;
+      const fist = new THREE.Mesh(new THREE.DodecahedronGeometry(0.56, 0), stoneMat);
+      fist.position.set(side * 0.1, -1.78, 0.18);
+      fist.castShadow = true;
+      arm.add(shoulder, forearm, fist);
+      return arm;
+    };
+    const leftArm = makeArm(-1);
+    const rightArm = makeArm(1);
+    torso.add(leftArm, rightArm);
+    root.add(torso);
+
+    const y = heightAt(x, z);
+    const pos = new THREE.Vector3(x, y, z);
+    root.position.copy(pos);
+    return {
+      root, torso, head, leftArm, rightArm, leftLeg, rightLeg, eyeMat, coreMat,
+      home: pos.clone(), pos, vel: new THREE.Vector3(), rotY: 2.5,
+      hp: 3, maxHp: 3, state: 'sleep', timer: 0, walkPhase: 0, lastStepSign: 1, hitFlash: 0,
+    };
+  }
+
+  /** Reset all creatures peacefully back to home (called on R). */
+  reset(): void {
+    for (const s of this.sheep) {
+      s.pos.copy(s.home);
+      s.vel.set(0, 0, 0);
+      s.state = 'graze';
+      s.shearedUntil = 0;
+      s.electroUntil = 0;
+      s.woolGroup.visible = true;
+      s.woolGroup.scale.setScalar(1);
+      s.root.position.copy(s.pos);
+      s.root.rotation.set(0, s.rotY, 0);
+    }
+    for (const c of this.chickens) {
+      c.pos.copy(c.home);
+      c.vel.set(0, 0, 0);
+      c.state = 'peck';
+      c.root.position.copy(c.pos);
+    }
+    const g = this.guardian;
+    g.pos.copy(g.home);
+    g.vel.set(0, 0, 0);
+    g.hp = g.maxHp;
+    g.state = 'sleep';
+    g.root.visible = true;
+    g.root.position.copy(g.pos);
+    g.root.scale.setScalar(1);
+    g.eyeMat.color.setHex(0x78e2ff);
+    g.eyeMat.emissive.setHex(0x3eb8ff);
+    g.eyeMat.emissiveIntensity = 1.4;
+    g.coreMat.emissive.setHex(0x48c6ff);
+  }
+
+  /** React hilariously to ANY cast spell! */
+  onSpell(spell: SpellKind, origin: THREE.Vector3, target: THREE.Vector3, radius: number, playerPos: THREE.Vector3): void {
+    const centre = spell === 'push' ? origin.clone().lerp(target, 0.35) : target;
+    const hitR = spell === 'zenith' ? 28 : spell === 'meteor' ? 18 : spell === 'cleave' ? 14 : Math.max(8, radius);
+
+    // ---- Sheep reactions! ----
+    let shearedAny = false;
+    for (const s of this.sheep) {
+      // Check both distance to target AND proximity to beam/slash segment
+      const dTarget = s.pos.distanceTo(centre);
+      const dSeg = distPointToSegment(s.pos, origin, target);
+      const d = spell === 'cleave' || spell === 'bolt' || spell === 'push' ? Math.min(dTarget, dSeg) : dTarget;
+      if (d > hitR) continue;
+
+      if (spell === 'cleave' && d < 6.5 && this.time > s.shearedUntil) {
+        // Cartoon Cleave wool shear!!
+        s.shearedUntil = this.time + 14;
+        s.woolGroup.visible = false;
+        s.state = 'flee';
+        s.timer = 4.5;
+        const away = s.pos.clone().sub(playerPos).setY(0).normalize();
+        s.vel.set(away.x * 7.5, 4.2, away.z * 7.5);
+        this.sfx.shearPoof(s.pos);
+        // Fluffy wool puff cloud!
+        const tuftCol = s.golden ? new THREE.Color(4.5, 3.2, 0.5) : new THREE.Color(0.98, 0.96, 0.92);
+        for (let i = 0; i < 24; i++) {
+          this.fx.smoke.spawn({
+            pos: s.pos.clone().add(new THREE.Vector3(0, 0.7, 0)).add(randomInSphere(new THREE.Vector3(), 0.5)),
+            vel: randomInSphere(new THREE.Vector3(), 3.6).add(new THREE.Vector3(0, 3.2, 0)),
+            life: 1.6 + Math.random() * 0.9,
+            size: 0.42, sizeEnd: 0.18, colour: tuftCol, alpha: 0.9, gravity: 1.5, drag: 1.8,
+          });
+        }
+        if (s.golden) {
+          this.goldenFireworks(s.pos);
+        } else if (!shearedAny) {
+          shearedAny = true;
+          this.onEvent?.({ banner: 'SHEEP SHEARED!', colour: '#ffb3c1' });
+        }
+        continue;
+      }
+
+      if (spell === 'bolt' && d < 10) {
+        // Electro-poof sheep!!
+        s.electroUntil = this.time + 6;
+        s.woolGroup.visible = true;
+        s.woolGroup.scale.setScalar(1.42);
+        this.fx.sparks(s.pos.clone().add(new THREE.Vector3(0, 0.7, 0)), new THREE.Color(1.4, 3.0, 6.2), 26, 9, 0.25, 4);
+      }
+
+      // Launch flying ragdoll sheep!!
+      const fall = 1 - Math.min(1, d / hitR);
+      const out = s.pos.clone().sub(centre).setY(0);
+      if (out.lengthSq() < 0.01) out.set(Math.random() - 0.5, 0, Math.random() - 0.5);
+      out.normalize();
+      const power = spell === 'zenith' ? 24 : spell === 'meteor' ? 18 : spell === 'push' ? 16 : 13;
+      s.vel.set(out.x * (6 + power * fall), 7 + power * 0.85 * fall, out.z * (6 + power * fall));
+      s.spin.set((Math.random() - 0.5) * 14, (Math.random() - 0.5) * 12, (Math.random() - 0.5) * 14);
+      s.state = 'flying';
+      s.timer = 3.5;
+      if (s.baaCooldown <= 0) {
+        this.sfx.sheepBaa(true, s.pos);
+        s.baaCooldown = 0.9;
+      }
+      if (s.golden) this.goldenFireworks(s.pos);
+    }
+
+    // ---- Chicken feather panics! ----
+    for (const c of this.chickens) {
+      const d = Math.min(c.pos.distanceTo(centre), distPointToSegment(c.pos, origin, target));
+      if (d > hitR * 1.1) continue;
+      const out = c.pos.clone().sub(centre).setY(0);
+      if (out.lengthSq() < 0.01) out.set(Math.random() - 0.5, 0, Math.random() - 0.5);
+      out.normalize();
+      c.vel.set(out.x * (5 + Math.random() * 5), 6.5 + Math.random() * 4.5, out.z * (5 + Math.random() * 5));
+      c.state = 'flutter';
+      c.timer = 2.6;
+      if (c.cluckCooldown <= 0) {
+        this.sfx.chickenCluck(true, c.pos);
+        c.cluckCooldown = 0.8;
+      }
+      // Burst of floating white feathers!
+      for (let i = 0; i < 14; i++) {
+        this.fx.smoke.spawn({
+          pos: c.pos.clone().add(new THREE.Vector3(0, 0.5, 0)),
+          vel: randomInSphere(new THREE.Vector3(), 3.8).add(new THREE.Vector3(0, 3, 0)),
+          life: 1.8 + Math.random() * 0.8,
+          size: 0.22, sizeEnd: 0.14, colour: new THREE.Color(1, 0.98, 0.94), alpha: 0.95, gravity: 0.7, drag: 2.2,
+        });
+      }
+    }
+
+    // ---- Ancient Stone Guardian awakening & combat! ----
+    const g = this.guardian;
+    if (g.state === 'dead') return;
+    const dg = Math.min(g.pos.distanceTo(centre), distPointToSegment(g.pos.clone().add(new THREE.Vector3(0, 2, 0)), origin, target));
+    const directHit = dg < (spell === 'zenith' ? 22 : spell === 'meteor' ? 12 : 6.2);
+    const disturb = g.state === 'sleep' && dg < 19;
+    if (directHit) {
+      const dmg = spell === 'zenith' ? 3 : spell === 'meteor' ? 2 : 1;
+      g.hp -= dmg;
+      g.hitFlash = 0.35;
+      this.fx.sparks(g.pos.clone().add(new THREE.Vector3(0, 2.2, 0)), new THREE.Color(1.4, 2.8, 5.2), 36, 12, 0.32, 7);
+      this.fx.chips(g.pos.clone().add(new THREE.Vector3(0, 2.2, 0)), new THREE.Color(0.55, 0.57, 0.58), 24, 10);
+      if (g.hp <= 0) {
+        g.state = 'dead';
+        g.root.visible = false;
+        this.sfx.guardianStomp(g.pos);
+        this.sfx.fanfare();
+        this.fx.fireBurst(g.pos.clone().add(new THREE.Vector3(0, 2.2, 0)), 5.5);
+        this.fx.sparks(g.pos.clone().add(new THREE.Vector3(0, 2.5, 0)), new THREE.Color(1.2, 3.2, 6.0), 80, 16, 0.38, 6);
+        this.fx.shake(0.85);
+        this.onEvent?.({ banner: 'GUARDIAN FELLED!', colour: '#8fd8ff' });
+      } else {
+        const wasSleep = g.state === 'sleep';
+        g.state = 'stagger';
+        g.timer = 0.55;
+        const knock = g.pos.clone().sub(centre).setY(0).normalize();
+        g.vel.set(knock.x * 8, 3.2, knock.z * 8);
+        this.wakeGuardianVisuals(g);
+        this.sfx.guardianStomp(g.pos);
+        if (wasSleep) this.onEvent?.({ banner: 'ANCIENT GUARDIAN AWAKENED!', colour: '#ffae42' });
+      }
+    } else if (disturb) {
+      g.state = 'wake';
+      g.timer = 0.85;
+      this.wakeGuardianVisuals(g);
+      this.sfx.guardianStomp(g.pos);
+      this.fx.shakeAt(g.pos, playerPos, 0.55, 45);
+      this.onEvent?.({ banner: 'ANCIENT GUARDIAN AWAKENED!', colour: '#ffae42' });
+    }
+  }
+
+  private wakeGuardianVisuals(g: Guardian): void {
+    g.eyeMat.color.setHex(0xffd24d);
+    g.eyeMat.emissive.setHex(0xff6b1a);
+    g.eyeMat.emissiveIntensity = 4.2;
+    g.coreMat.emissive.setHex(0xff8c1a);
+    g.coreMat.emissiveIntensity = 3.8;
+  }
+
+  private goldenFireworks(at: THREE.Vector3): void {
+    this.sfx.fanfare();
+    this.onEvent?.({ banner: 'GOLDEN FLEECE! ✨', colour: '#ffe066' });
+    const cols = [
+      new THREE.Color(5, 3.8, 0.5),
+      new THREE.Color(4.5, 1.2, 3.5),
+      new THREE.Color(0.8, 3.5, 5.0),
+      new THREE.Color(1.2, 4.5, 1.8),
+    ];
+    for (let i = 0; i < 65; i++) {
+      this.fx.glow.spawn({
+        pos: at.clone().add(new THREE.Vector3(0, 1.2, 0)),
+        vel: randomInSphere(new THREE.Vector3(), 9).add(new THREE.Vector3(0, 10, 0)),
+        life: 0.9 + Math.random() * 0.7,
+        size: 0.45, sizeEnd: 0,
+        colour: cols[i % cols.length]!,
+        gravity: 7, drag: 1.2,
+      });
+    }
+  }
+
+  update(dt: number, playerPos: THREE.Vector3, playerSpeed: number): void {
+    this.time += dt;
+    this.updateSheep(dt, playerPos, playerSpeed);
+    this.updateChickens(dt, playerPos);
+    this.updateGuardian(dt, playerPos);
+  }
+
+  private updateSheep(dt: number, playerPos: THREE.Vector3, playerSpeed: number): void {
+    for (const s of this.sheep) {
+      s.baaCooldown = Math.max(0, s.baaCooldown - dt);
+      // Regrow sheared wool with a cute spring pop!
+      if (s.shearedUntil > 0 && this.time > s.shearedUntil) {
+        s.shearedUntil = 0;
+        s.woolGroup.visible = true;
+        s.woolGroup.scale.setScalar(0.2);
+      }
+      const targetWool = this.time < s.electroUntil ? 1.42 : 1.0;
+      const curScale = damp(s.woolGroup.scale.x, targetWool, 7, dt);
+      s.woolGroup.scale.setScalar(curScale);
+      if (this.time < s.electroUntil && Math.random() < dt * 10) {
+        this.fx.glow.spawn({
+          pos: s.pos.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.8, 0.75, (Math.random() - 0.5) * 0.8)),
+          vel: randomInSphere(new THREE.Vector3(), 1.8),
+          life: 0.22, size: 0.16, sizeEnd: 0, colour: new THREE.Color(1.2, 2.8, 5.5), drag: 3,
+        });
+      }
+      // Rare Golden Sheep shimmer motes!
+      if (s.golden && s.woolGroup.visible && Math.random() < dt * 5) {
+        this.fx.glow.spawn({
+          pos: s.pos.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.7, 0.8, (Math.random() - 0.5) * 0.7)),
+          vel: new THREE.Vector3(0, 0.9, 0), life: 0.7, size: 0.14, sizeEnd: 0, colour: new THREE.Color(4.5, 3.2, 0.5), drag: 1,
+        });
+      }
+      // Big shocked googly eyes when fleeing, flying, sheared or electro-puffed!
+      const shocked = s.state === 'flying' || s.state === 'flee' || this.time < s.electroUntil || this.time < s.shearedUntil;
+      const eyeS = damp(s.eyes[0]!.scale.x, shocked ? 1.55 : 1.0, 12, dt);
+      for (const e of s.eyes) e.scale.setScalar(eyeS);
+
+      if (s.state === 'flying') {
+        s.vel.y -= 20 * dt;
+        s.pos.addScaledVector(s.vel, dt);
+        s.root.rotation.x += s.spin.x * dt;
+        s.root.rotation.y += s.spin.y * dt;
+        s.root.rotation.z += s.spin.z * dt;
+        const g = heightAt(s.pos.x, s.pos.z);
+        if (s.pos.y <= g) {
+          s.pos.y = g;
+          if (Math.abs(s.vel.y) > 4.5) {
+            s.vel.y = Math.abs(s.vel.y) * 0.42;
+            s.vel.x *= 0.65; s.vel.z *= 0.65;
+            this.fx.dust(s.pos, 0.9, 6);
+          } else {
+            s.vel.set(0, 0, 0);
+            s.state = 'flee';
+            s.timer = 3.2;
+            s.root.rotation.set(0, s.rotY, 0);
+          }
+        }
+        s.root.position.copy(s.pos);
+        continue;
+      }
+
+      // Startle if player runs/walks close!
+      const dPlayer = s.pos.distanceTo(playerPos);
+      const scareDist = playerSpeed > 5.5 ? 9.5 : 5.8;
+      if (dPlayer < scareDist && s.state !== 'flee') {
+        s.state = 'flee';
+        s.timer = 2.8 + Math.random() * 1.5;
+        if (s.baaCooldown <= 0) {
+          this.sfx.sheepBaa(false, s.pos);
+          s.baaCooldown = 2.5;
+        }
+      }
+
+      s.timer -= dt;
+      let moveSpeed = 0;
+      if (s.state === 'flee') {
+        const away = s.pos.clone().sub(playerPos).setY(0);
+        if (away.lengthSq() > 0.01) {
+          away.normalize();
+          const wantYaw = Math.atan2(away.x, away.z);
+          s.rotY = lerpAngle(s.rotY, wantYaw, 9 * dt);
+        }
+        moveSpeed = this.time < s.shearedUntil ? 6.8 : 5.4;
+        if (s.timer <= 0 && dPlayer > 11) { s.state = 'graze'; s.timer = 2 + Math.random() * 3; }
+      } else if (s.state === 'wander') {
+        const toT = s.target.clone().sub(s.pos).setY(0);
+        if (toT.length() < 0.7 || s.timer <= 0) {
+          s.state = 'graze';
+          s.timer = 2.5 + Math.random() * 4;
+        } else {
+          s.rotY = lerpAngle(s.rotY, Math.atan2(toT.x, toT.z), 4 * dt);
+          moveSpeed = 1.45;
+        }
+      } else {
+        // Grazing
+        if (s.timer <= 0) {
+          s.state = 'wander';
+          s.timer = 3 + Math.random() * 4;
+          const a = Math.random() * Math.PI * 2, r = 2 + Math.random() * 7;
+          s.target.set(s.home.x + Math.cos(a) * r, 0, s.home.z + Math.sin(a) * r);
+        }
+      }
+
+      if (moveSpeed > 0) {
+        const nx = s.pos.x + Math.sin(s.rotY) * moveSpeed * dt;
+        const nz = s.pos.z + Math.cos(s.rotY) * moveSpeed * dt;
+        // Keep out of the deep stream channel
+        if (streamInfo(nx, nz).d > STREAM_HALF_WIDTH + 0.8) {
+          s.pos.x = nx; s.pos.z = nz;
+        } else {
+          s.rotY += Math.PI * 0.65;
+        }
+      }
+      // Subtle vertical bounce + leg trot animation
+      s.vel.y = Math.max(-18, s.vel.y - 20 * dt);
+      const ground = heightAt(s.pos.x, s.pos.z);
+      s.pos.y = Math.max(ground, s.pos.y + s.vel.y * dt);
+      if (s.pos.y <= ground) s.vel.y = 0;
+
+      s.hopPhase += dt * (moveSpeed > 3 ? 14 : moveSpeed > 0 ? 7 : 2.5);
+      const bounce = moveSpeed > 0 ? Math.abs(Math.sin(s.hopPhase)) * (moveSpeed > 3 ? 0.24 : 0.06) : 0;
+      s.root.position.set(s.pos.x, s.pos.y + bounce, s.pos.z);
+      s.root.rotation.set(0, s.rotY, moveSpeed > 3 ? Math.sin(s.hopPhase) * 0.08 : 0);
+
+      // Head dips down when grazing, perks up when fleeing!
+      const wantHeadX = s.state === 'graze' ? 0.72 + Math.sin(this.time * 4.5 + s.hopPhase) * 0.1 : -0.08;
+      s.head.rotation.x = damp(s.head.rotation.x, wantHeadX, 8, dt);
+      const swing = moveSpeed > 0 ? Math.sin(s.hopPhase) * (moveSpeed > 3 ? 0.85 : 0.4) : 0;
+      s.legs[0]!.rotation.x = swing; s.legs[3]!.rotation.x = swing;
+      s.legs[1]!.rotation.x = -swing; s.legs[2]!.rotation.x = -swing;
+    }
+  }
+
+  private updateChickens(dt: number, playerPos: THREE.Vector3): void {
+    for (const c of this.chickens) {
+      c.cluckCooldown = Math.max(0, c.cluckCooldown - dt);
+      const dPlayer = c.pos.distanceTo(playerPos);
+      if (dPlayer < 4.5 && c.state !== 'flutter') {
+        const away = c.pos.clone().sub(playerPos).setY(0).normalize();
+        c.vel.set(away.x * 5.2, 5.2, away.z * 5.2);
+        c.state = 'flutter';
+        c.timer = 1.8;
+        if (c.cluckCooldown <= 0) { this.sfx.chickenCluck(true, c.pos); c.cluckCooldown = 1.4; }
+      }
+
+      if (c.state === 'flutter') {
+        // Gentle chicken glide-gravity!
+        c.vel.y -= 9.5 * dt;
+        c.pos.addScaledVector(c.vel, dt);
+        c.rotY = Math.atan2(c.vel.x, c.vel.z);
+        const g = heightAt(c.pos.x, c.pos.z);
+        c.flapPhase += dt * 28;
+        c.leftWing.rotation.z = 0.6 + Math.sin(c.flapPhase) * 0.85;
+        c.rightWing.rotation.z = -0.6 - Math.sin(c.flapPhase) * 0.85;
+        if (c.pos.y <= g) {
+          c.pos.y = g;
+          c.vel.set(0, 0, 0);
+          c.state = 'walk';
+          c.timer = 2.0;
+          const a = Math.random() * Math.PI * 2;
+          c.target.set(c.home.x + Math.cos(a) * 5, 0, c.home.z + Math.sin(a) * 5);
+        }
+        c.root.position.copy(c.pos);
+        c.root.rotation.y = c.rotY;
+        continue;
+      }
+
+      c.timer -= dt;
+      c.leftWing.rotation.z = damp(c.leftWing.rotation.z, 0.1, 10, dt);
+      c.rightWing.rotation.z = damp(c.rightWing.rotation.z, -0.1, 10, dt);
+      if (c.state === 'walk') {
+        const toT = c.target.clone().sub(c.pos).setY(0);
+        if (toT.length() < 0.5 || c.timer <= 0) {
+          c.state = 'peck';
+          c.timer = 1.5 + Math.random() * 2.5;
+        } else {
+          c.rotY = lerpAngle(c.rotY, Math.atan2(toT.x, toT.z), 8 * dt);
+          c.pos.x += Math.sin(c.rotY) * 1.9 * dt;
+          c.pos.z += Math.cos(c.rotY) * 1.9 * dt;
+        }
+        c.head.rotation.x = Math.sin(this.time * 14 + c.flapPhase) * 0.2;
+      } else {
+        // Bobbing peck!
+        c.head.rotation.x = Math.max(0, Math.sin(this.time * 9 + c.flapPhase)) * 0.78;
+        if (c.timer <= 0) {
+          c.state = 'walk';
+          c.timer = 2 + Math.random() * 3;
+          const a = Math.random() * Math.PI * 2, r = 1.5 + Math.random() * 5;
+          c.target.set(c.home.x + Math.cos(a) * r, 0, c.home.z + Math.sin(a) * r);
+        }
+      }
+      c.pos.y = heightAt(c.pos.x, c.pos.z);
+      c.root.position.copy(c.pos);
+      c.root.rotation.y = c.rotY;
+    }
+  }
+
+  private updateGuardian(dt: number, playerPos: THREE.Vector3): void {
+    const g = this.guardian;
+    if (g.state === 'dead') return;
+    if (g.hitFlash > 0) {
+      g.hitFlash = Math.max(0, g.hitFlash - dt);
+      g.coreMat.emissiveIntensity = 3.8 + g.hitFlash * 25;
+    }
+    if (g.state === 'sleep') {
+      // Gentle slumbering rise & fall with sleepy cyan rune glow
+      g.torso.position.y = 1.38 + Math.sin(this.time * 1.4) * 0.06;
+      g.head.rotation.x = 0.25 + Math.sin(this.time * 1.4) * 0.05;
+      g.leftArm.rotation.x = 0.25;
+      g.rightArm.rotation.x = 0.25;
+      g.root.position.set(g.pos.x, heightAt(g.pos.x, g.pos.z), g.pos.z);
+      g.root.rotation.y = g.rotY;
+      return;
+    }
+    if (g.state === 'wake') {
+      g.timer -= dt;
+      g.torso.position.y = damp(g.torso.position.y, 1.55, 6, dt);
+      g.head.rotation.x = damp(g.head.rotation.x, -0.15, 6, dt);
+      g.leftArm.rotation.x = damp(g.leftArm.rotation.x, -1.35, 5, dt);
+      g.rightArm.rotation.x = damp(g.rightArm.rotation.x, -1.35, 5, dt);
+      if (g.timer <= 0) g.state = 'chase';
+      return;
+    }
+    if (g.state === 'stagger') {
+      g.timer -= dt;
+      g.vel.y -= 18 * dt;
+      g.pos.addScaledVector(g.vel, dt);
+      const gy = heightAt(g.pos.x, g.pos.z);
+      if (g.pos.y < gy) { g.pos.y = gy; g.vel.multiplyScalar(0.5); }
+      g.root.position.copy(g.pos);
+      if (g.timer <= 0) g.state = 'chase';
+      return;
+    }
+    // Lumber-chasing the player dramatically across the meadow!
+    const toP = playerPos.clone().sub(g.pos).setY(0);
+    const dist = toP.length();
+    if (dist > 0.1) {
+      g.rotY = lerpAngle(g.rotY, Math.atan2(toP.x, toP.z), 3.2 * dt);
+    }
+    if (dist > 5.2) {
+      const spd = 3.2;
+      g.pos.x += Math.sin(g.rotY) * spd * dt;
+      g.pos.z += Math.cos(g.rotY) * spd * dt;
+      g.walkPhase += dt * 4.2;
+      const stepSin = Math.sin(g.walkPhase);
+      g.leftLeg.rotation.x = stepSin * 0.45;
+      g.rightLeg.rotation.x = -stepSin * 0.45;
+      g.leftArm.rotation.x = -0.35 - stepSin * 0.6;
+      g.rightArm.rotation.x = -0.35 + stepSin * 0.6;
+      g.torso.position.y = 1.48 + Math.abs(stepSin) * 0.14;
+      g.torso.rotation.z = stepSin * 0.08;
+      // Heavy booming footsteps with camera shake!
+      const sign = stepSin >= 0 ? 1 : -1;
+      if (sign !== g.lastStepSign) {
+        g.lastStepSign = sign;
+        this.fx.dust(g.pos.clone(), 1.4, 8);
+        this.fx.shakeAt(g.pos, playerPos, 0.25, 36);
+      }
+    } else {
+      // Dramatic fist-slam taunt when close (harmless & funny on stream!)
+      g.walkPhase += dt * 5.5;
+      const slam = Math.sin(g.walkPhase);
+      g.leftArm.rotation.x = -1.2 + Math.max(0, slam) * 1.4;
+      g.rightArm.rotation.x = -1.2 + Math.max(0, -slam) * 1.4;
+      g.torso.position.y = 1.48;
+    }
+    g.head.rotation.x = damp(g.head.rotation.x, 0.05, 6, dt);
+    g.pos.y = heightAt(g.pos.x, g.pos.z);
+    g.root.position.copy(g.pos);
+    g.root.rotation.y = g.rotY;
+  }
+}
+
+function lerpAngle(cur: number, target: number, k: number): number {
+  const d = Math.atan2(Math.sin(target - cur), Math.cos(target - cur));
+  return cur + d * Math.min(1, k);
+}
+
+function distPointToSegment(p: THREE.Vector3, a: THREE.Vector3, b: THREE.Vector3): number {
+  const ab = b.clone().sub(a);
+  const lenSq = ab.lengthSq();
+  if (lenSq < 1e-4) return p.distanceTo(a);
+  const t = Math.max(0, Math.min(1, p.clone().sub(a).dot(ab) / lenSq));
+  return p.distanceTo(a.clone().addScaledVector(ab, t));
+}

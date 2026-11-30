@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { Physics, RAPIER } from './physics.ts';
 import { buildTerrain, commitGrass, heightAt } from './world/terrain.ts';
 import { Ground } from './world/ground.ts';
-import { setupSky } from './world/sky.ts';
+import { setupSky, type SkyMood } from './world/sky.ts';
 import { loadKits, loadTrimAtlas } from './world/kit.ts';
 import { buildTown } from './world/town.ts';
 import { createFieldUniforms, createMeadow } from './world/grass.ts';
@@ -10,6 +10,7 @@ import { loadNature, natureTime } from './world/nature.ts';
 import { NATURE_MODELS, scatterNature } from './world/scatter.ts';
 import { createStream } from './world/water.ts';
 import { ValleyLife } from './world/life.ts';
+import { ValleyCreatures } from './world/creatures.ts';
 import { createPost } from './fx/post.ts';
 import { Effects, randomInSphere } from './fx/effects.ts';
 import { Destructibles, placeDestructibles } from './destructibles.ts';
@@ -34,7 +35,11 @@ const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) 
 async function main(): Promise<void> {
   installUiSprings();
   const loadingBar = document.querySelector<HTMLElement>('#loading .bar i')!;
-  const progress = (k: number): void => { loadingBar.style.width = `${Math.round(k * 100)}%`; };
+  const loadingMsg = document.querySelector<HTMLElement>('#loading .load-msg')!;
+  const progress = (k: number, msg?: string): void => {
+    loadingBar.style.width = `${Math.round(k * 100)}%`;
+    if (msg) loadingMsg.textContent = msg;
+  };
 
   const canvas = $<HTMLCanvasElement>('game');
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
@@ -52,12 +57,12 @@ async function main(): Promise<void> {
 
   const physics = new Physics();
   await physics.init();
-  progress(0.1);
+  progress(0.12, 'Shaping the sunlit meadow…');
 
   const terrain = buildTerrain();
   scene.add(terrain.mesh);
   const lighting = setupSky(scene, renderer);
-  progress(0.2);
+  progress(0.22, 'Carving ancient ruins & windmill…');
 
   await loadTrimAtlas(renderer);
   const kit = await loadKits({
@@ -72,8 +77,9 @@ async function main(): Promise<void> {
     chapel: 'assets/props/gothic_chapel.glb',
     monument: 'assets/props/monument.glb',
     gothic: 'assets/props/gothic.glb',
-  }, (d, t) => progress(0.2 + 0.35 * d / t));
-  const nature = await loadNature(NATURE_MODELS, (d, t) => progress(0.55 + 0.2 * d / t));
+  }, (d, t) => progress(0.22 + 0.34 * d / t));
+  progress(0.58, 'Planting wildflowers & forest…');
+  const nature = await loadNature(NATURE_MODELS, (d, t) => progress(0.58 + 0.18 * d / t));
 
   const town = buildTown(kit, terrain, physics);
   scene.add(town.group);
@@ -96,6 +102,8 @@ async function main(): Promise<void> {
   const post = createPost(renderer, scene, camera);
   const fx = new Effects(scene, post, field);
   const sfx = new Sfx();
+  const creatures = new ValleyCreatures(fx, sfx);
+  scene.add(creatures.group);
   const chunks = new Chunks(physics, fx, sfx);
   chunks.addBuildings(town.buildings);
   scene.add(chunks.group);
@@ -108,16 +116,18 @@ async function main(): Promise<void> {
   placeDestructibles(props, town.blocked);
   scene.add(props.group);
 
+  progress(0.86, 'Waking the meadow sheep…');
   const player = new Player(physics);
   await player.load();
   scene.add(player.root);
-  progress(0.95);
+  progress(0.96, 'Igniting arcane spells…');
 
   const spells = new Spells(scene, physics, props, chunks, fx, sfx, kit, () => player.collider);
   spells.onCrater = (x, z, r, depth) => ground.addCrater(x, z, r, depth);
   const hud = new Hud();
   chunks.onBreak = (pieces) => hud.addBreak(pieces, now);
   chunks.onCollapse = (at, extent) => fx.shakeAt(at, camera.position, Math.min(0.65, extent * 0.085), 55);
+  creatures.onEvent = (ev) => hud.banner(ev.banner, ev.colour);
   const input = new Input(canvas);
   const tracker = new HandTracker();
   const gestures = new GestureRecognizer();
@@ -137,10 +147,10 @@ async function main(): Promise<void> {
 
   // Warm the shaders so the first spell does not hitch.
   renderer.compile(scene, camera);
-  progress(1);
+  progress(1, 'Ready to cast');
   const loading = $('loading');
-  loading.style.opacity = '0';
-  setTimeout(() => loading.remove(), 800);
+  setTimeout(() => { loading.style.opacity = '0'; }, 220);
+  setTimeout(() => loading.remove(), 1050);
 
   // ---- menu ----------------------------------------------------------------
   const menu = $('menu'), hudEl = $('hud'), camWrap = $('cam-wrap'), status = $('menu-status');
@@ -193,6 +203,25 @@ async function main(): Promise<void> {
   for (const b of handSeg.querySelectorAll<HTMLButtonElement>('button')) {
     b.addEventListener('click', () => { tracker.setCastingHand(b.dataset.hand === 'left' ? 'left' : 'right'); showHand(); });
   }
+  const controlsFold = $('controls-fold');
+  const toggleControls = $('toggle-controls');
+  toggleControls.addEventListener('click', () => {
+    const open = !controlsFold.classList.contains('open');
+    controlsFold.classList.toggle('open', open);
+    controlsFold.setAttribute('aria-hidden', String(!open));
+    toggleControls.setAttribute('aria-expanded', String(open));
+  });
+  const moodPills = $('mood-pills');
+  const syncMoodPills = (m: SkyMood): void => {
+    for (const b of moodPills.querySelectorAll<HTMLButtonElement>('button')) b.setAttribute('aria-checked', String(b.dataset.mood === m));
+  };
+  for (const b of moodPills.querySelectorAll<HTMLButtonElement>('button')) {
+    b.addEventListener('click', () => {
+      const m = (b.dataset.mood as SkyMood) || 'meadow';
+      lighting.setMood(m);
+      syncMoodPills(m);
+    });
+  }
   $('play-hand').addEventListener('click', () => { void begin(true); });
   $('play-mouse').addEventListener('click', () => { void begin(false); });
   document.addEventListener('pointerlockchange', () => {
@@ -241,9 +270,11 @@ async function main(): Promise<void> {
     if (player.firstPerson && magicHand.visible()) origin = magicHand.palmWorld();
     else if (player.firstPerson) origin = fpStaff.tipWorld();
     else origin = player.staffTipWorld();
+    const target = aimTarget(new THREE.Vector3());
     player.cast(spell);
     fpStaff.triggerCast(spell, screenDir);
-    spells.cast({ spell, origin, aim, target: aimTarget(new THREE.Vector3()), camRight: right, camUp: up, screenDir, power, eye: camera.position.clone(), cut: cutThrough(at, screenDir) });
+    spells.cast({ spell, origin, aim, target, camRight: right, camUp: up, screenDir, power, eye: camera.position.clone(), cut: cutThrough(at, screenDir) });
+    creatures.onSpell(spell, origin, target, 10, player.position);
     hud.cast(spell, now);
   };
 
@@ -252,7 +283,8 @@ async function main(): Promise<void> {
     cast: (k: SpellKind) => cast(k, { x: 1, y: 0.2 }, 0.5),
     gesture: (k: SpellKind) => playGesture(k, (f) => tracker.inject(f)),
     toggleView: () => player.toggleView(),
-    player, camera, props, chunks, spells, ground, gestures, renderer, scene, post, fx,
+    setMood: (m: SkyMood) => { lighting.setMood(m); syncMoodPills(m); },
+    player, camera, props, chunks, spells, ground, gestures, renderer, scene, post, fx, creatures, lighting,
     slash: (x: number, y: number, dx: number, dy: number) => cast('cleave', { x: dx, y: dy }, 0.6, { x, y }),
     look: (yaw: number, pitch: number) => { player.yaw = yaw; player.pitch = pitch; },
     steer,
@@ -272,7 +304,13 @@ async function main(): Promise<void> {
   let lastFrameMs = performance.now();
   const sparkle = new THREE.Color(1, 1.8, 3.2);
   const moteCol = new THREE.Color(1.4, 1.3, 0.7);
+  const fireflyCol = new THREE.Color(2.4, 4.8, 1.4);
   const smokeCol = new THREE.Color(0.86, 0.88, 0.92);
+  let menuCamBlend = 1;
+  const menuCamPos = new THREE.Vector3();
+  const menuCamLook = new THREE.Vector3();
+  const menuCamQuat = new THREE.Quaternion();
+  const menuCamMat = new THREE.Matrix4();
   let keyZenithHold = 0;
   let keyZenithHeld = false;
   let windmillShattered = false;
@@ -326,8 +364,16 @@ async function main(): Promise<void> {
     player.handLook.pitch = steer.pitchRate;
     if (playing) {
       if (input.wasPressed('KeyV')) player.toggleView();
+      if (input.wasPressed('KeyT')) {
+        const next = lighting.cycleMood();
+        syncMoodPills(next);
+        sfx.chime(next === 'twilight' ? 0.82 : next === 'sunset' ? 1.05 : 1.2);
+        const label = next === 'meadow' ? 'Sunlit Meadow' : next === 'sunset' ? 'Golden Sunset' : 'Enchanted Twilight';
+        const col = next === 'meadow' ? '#8fd8ff' : next === 'sunset' ? '#ffae52' : '#c9a2ff';
+        hud.banner(label, col);
+      }
       if (input.wasPressed('KeyR')) {
-        ground.reset(); props.resetAll(); chunks.rebuild(); windmillShattered = false;
+        ground.reset(); props.resetAll(); chunks.rebuild(); creatures.reset(); windmillShattered = false;
         sfx.chime(1.25);
         fx.punch(0.22, 0.35, 0.12, 0.08, 0xb8eeff);
         hud.banner('Valley Restored', '#8fd8ff');
@@ -422,8 +468,30 @@ async function main(): Promise<void> {
     spells.update(gdt);
     fx.update(dt, gdt, camera);
     post.impact.uniforms['uTravel']!.value = player.updateCamera(camera, dt, fx.shakeOffset, fx.shakeRot, fx.fov());
+    // Smooth cinematic aerial sweep across the sunlit valley while on the title screen, swooping into the wizard on Play!
+    menuCamBlend += ((playing ? 0 : 1) - menuCamBlend) * (1 - Math.exp(-dt * (playing ? 5.5 : 2.8)));
+    if (menuCamBlend > 0.002) {
+      const a = now * 0.11;
+      const sx = Math.sin(a) * 26 - 2;
+      const sz = 28 + Math.cos(a * 0.7) * 8;
+      menuCamPos.set(sx, heightAt(sx, sz) + 9.2 + Math.sin(a * 1.3) * 1.4, sz);
+      menuCamLook.set(-4 + Math.sin(a * 0.6) * 10, heightAt(-4, -10) + 3.8, -10);
+      menuCamMat.lookAt(menuCamPos, menuCamLook, camera.up);
+      menuCamQuat.setFromRotationMatrix(menuCamMat);
+      const b = menuCamBlend * menuCamBlend * (3 - 2 * menuCamBlend);
+      camera.position.lerp(menuCamPos, b);
+      camera.quaternion.slerp(menuCamQuat, b);
+      if (menuCamBlend > 0.5) player.root.visible = true;
+    }
     lighting.follow(player.position);
     lighting.tick(camera, dt);
+    // Keep grass & stream lighting synchronized live with Sunset / Twilight sky shifts!
+    field.uSunDir.value.copy(lighting.sunDir);
+    field.uSunColour.value.copy(lighting.sun.color).multiplyScalar(lighting.sun.intensity / Math.PI);
+    field.uSkyColour.value.copy(lighting.hemi.color).multiplyScalar(lighting.hemi.intensity / Math.PI);
+    field.uGroundColour.value.copy(lighting.hemi.groundColor).multiplyScalar(lighting.hemi.intensity / Math.PI);
+    stream.material.uniforms['uSunDir']!.value.copy(lighting.sunDir);
+    stream.material.uniforms['uSunColour']!.value.copy(field.uSunColour.value);
     natureTime.value += gdt;
     stream.material.uniforms['uTime']!.value += gdt;
     sfx.setListener(camera.position);
@@ -460,6 +528,7 @@ async function main(): Promise<void> {
       }
     }
     life.update(gdt);
+    creatures.update(gdt, player.position, player.horizSpeed());
 
     // Subtle footstep dust puffs when sprinting across the meadow!
     if (player.grounded && player.horizSpeed() > 6.2) {
@@ -490,17 +559,18 @@ async function main(): Promise<void> {
       }
     }
     moteTimer += gdt;
-    if (moteTimer > 0.14) {
+    const isTwilight = lighting.mood === 'twilight';
+    if (moteTimer > (isTwilight ? 0.06 : 0.14)) {
       moteTimer = 0;
-      const mp = player.position.clone().add(new THREE.Vector3((Math.random() - 0.5) * 26, Math.random() * 5 - 0.5, (Math.random() - 0.5) * 26));
-      mp.y = Math.max(mp.y, heightAt(mp.x, mp.z) + 0.5);
+      const mp = player.position.clone().add(new THREE.Vector3((Math.random() - 0.5) * 32, Math.random() * 5 - 0.5, (Math.random() - 0.5) * 32));
+      mp.y = Math.max(mp.y, heightAt(mp.x, mp.z) + 0.45);
       fx.glow.spawn({
         pos: mp,
-        vel: new THREE.Vector3((Math.random() - 0.5) * 0.7, 0.25 + Math.random() * 0.35, (Math.random() - 0.5) * 0.7),
+        vel: new THREE.Vector3((Math.random() - 0.5) * (isTwilight ? 1.4 : 0.7), 0.25 + Math.random() * 0.45, (Math.random() - 0.5) * (isTwilight ? 1.4 : 0.7)),
         life: 2.6 + Math.random() * 1.4,
-        size: 0.11,
+        size: isTwilight ? 0.22 : 0.11,
         sizeEnd: 0,
-        colour: moteCol,
+        colour: isTwilight ? fireflyCol : moteCol,
         drag: 0.4,
       });
     }

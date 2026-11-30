@@ -346,7 +346,7 @@ export class Sfx {
     this.duckMusic(0.2, 2.2);
   }
 
-  /** Crackling electric lightning snap + rolling thunder clap. */
+  /** Rising electric harmonic zap & thunder clap. */
   lightning(at?: THREE.Vector3): void {
     this.play('cleave', { at, minDistanceGain: 0.6, gain: 0.75, rate: 1.42 });
     this.play('fireballExplode', { at, minDistanceGain: 0.45, gain: 0.75, rate: 1.32, delay: 0.03 });
@@ -373,6 +373,87 @@ export class Sfx {
     osc.connect(og).connect(this.sfxBus);
     osc.start(t);
     osc.stop(t + 0.22);
+  }
+
+  // ---- Living creature & surprise twist sounds ------------------------------
+
+  /** Expressive cartoon sheep "Baa!" (higher & longer when launched flying!). */
+  sheepBaa(panicked = false, at?: THREE.Vector3): void {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    const dg = this.distanceGain(at, 0.2);
+    const base = panicked ? 290 + Math.random() * 90 : 195 + Math.random() * 45;
+    const dur = panicked ? 0.55 : 0.32;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(base * (panicked ? 1.25 : 1.0), t);
+    osc.frequency.linearRampToValueAtTime(base * (panicked ? 0.78 : 0.92), t + dur);
+    // Bleat vibrato
+    const vib = this.ctx.createOscillator();
+    vib.frequency.value = panicked ? 22 : 16;
+    const vibG = this.ctx.createGain();
+    vibG.gain.value = panicked ? 24 : 11;
+    vib.connect(vibG).connect(osc.frequency);
+    // Nasal formant bandpass
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(panicked ? 1150 : 880, t);
+    bp.Q.value = 3.2;
+    const g = this.ctx.createGain();
+    this.env(g, t, (panicked ? 0.42 : 0.22) * dg, 0.02, dur);
+    osc.connect(bp).connect(g).connect(this.sfxBus);
+    osc.start(t); vib.start(t);
+    osc.stop(t + dur + 0.05); vib.stop(t + dur + 0.05);
+  }
+
+  /** Crisp wool-shear "snip-poof!" when Cleave shaves a sheep. */
+  shearPoof(at?: THREE.Vector3): void {
+    this.sheepBaa(true, at);
+    this.synthWhoosh(0.24, 2800, 900, 0.5, 2.2);
+  }
+
+  /** Panicked chicken cluck-squawk + feather flutter. */
+  chickenCluck(panicked = false, at?: THREE.Vector3): void {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    const dg = this.distanceGain(at, 0.18);
+    const notes = panicked ? 3 : 1;
+    for (let i = 0; i < notes; i++) {
+      const nt = t + i * 0.085;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'triangle';
+      const f0 = (panicked ? 740 : 520) + Math.random() * 140;
+      osc.frequency.setValueAtTime(f0, nt);
+      osc.frequency.exponentialRampToValueAtTime(f0 * (panicked ? 1.45 : 0.72), nt + 0.065);
+      const g = this.ctx.createGain();
+      this.env(g, nt, (panicked ? 0.3 : 0.14) * dg, 0.005, 0.075);
+      osc.connect(g).connect(this.sfxBus);
+      osc.start(nt);
+      osc.stop(nt + 0.09);
+    }
+  }
+
+  /** Heavy resonant stone thud for the Ancient Guardian awakening or stomping. */
+  guardianStomp(at?: THREE.Vector3): void {
+    this.play('stoneBreak', { at, minDistanceGain: 0.3, gain: 0.7, rate: 0.65 });
+    this.synthBoom(0.85, at);
+  }
+
+  /** Sparkling magical fanfare chord for Golden Fleece, Guardian Felled, or Sky shift. */
+  fanfare(): void {
+    this.play('chime', { rate: 1.15, gain: 0.9 });
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    [523.25, 659.25, 783.99, 1046.5].forEach((freq, i) => {
+      const o = this.ctx!.createOscillator();
+      o.type = 'triangle';
+      o.frequency.value = freq;
+      const g = this.ctx!.createGain();
+      this.env(g, t + i * 0.07, 0.16, 0.012, 0.75);
+      o.connect(g).connect(this.sfxBus);
+      o.start(t + i * 0.07);
+      o.stop(t + i * 0.07 + 0.85);
+    });
   }
 
   // ---- Destruction sounds ---------------------------------------------------

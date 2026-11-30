@@ -24,9 +24,10 @@
       <div id="combo" aria-hidden="true"><b class="num">0</b><span>SHATTERED</span></div>
       <div id="hints">
         <span><b>V</b> view</span>
+        <span><b>T</b> sky</span>
         <span><b>R</b> reset</span>
         <span><b>H</b> camera</span>
-        <span><b>J</b> switch hand</span>
+        <span><b>J</b> hand</span>
         <span><b>M</b> sound</span>
         <span><b>Esc</b> menu</span>
       </div>
@@ -38,38 +39,89 @@
       </div>
     </div>
 
+    <!-- Clean full-bleed cinematic title screen (bottom-left anchor so the sweeping valley shines!) -->
     <div id="menu">
-      <div class="card">
-        <h1>Wizard</h1>
-        <p class="sub">Raise your hand to the webcam — weave gestures, slow time, and shatter the valley.</p>
+      <div class="title-scrim" aria-hidden="true"></div>
+      <div class="title-stage">
+        <div class="title-fold" id="controls-fold" aria-hidden="true">
+          <div class="title-fold-inner">
+            <div class="howto">
+              <div><b>Cleave</b><span>Pinch &amp; drag a line in time-slow, release to slice</span><kbd>1 / LMB</kbd></div>
+              <div><b>Fireball</b><span>Point index finger and flick forward</span><kbd>2 / RMB</kbd></div>
+              <div><b>Force Push</b><span>Push an open palm toward the camera</span><kbd>3 / E</kbd></div>
+              <div><b>Meteor</b><span>Make a fist and slam it down</span><kbd>4 / Q</kbd></div>
+              <div><b>Zenith ☀</b><span>Hold Peace sign ✌ to levitate &amp; summon the sun</span><kbd>5 / F</kbd></div>
+              <div><b>Lightning ⚡</b><span>Horns sign 🤘 (index &amp; pinky) and flick for chain bolts</span><kbd>6 / G</kbd></div>
+              <div><b>Move</b><span>Other hand: pinch &amp; drag joystick (full forward sprints)</span><kbd>WASD</kbd></div>
+            </div>
+            <p class="keys">Shift run · Space jump · V first/third person · T cycle sky · R restore valley · M sound</p>
+          </div>
+        </div>
+
+        <div class="title-kicker">Hand-Tracked Arcane Sandbox</div>
+        <h1>WIZARD</h1>
+        <p class="sub">Raise your hand to slow time, shear sheep, awaken stone guardians, and hurl a blazing sun over the valley.</p>
+
         <div class="buttons">
           <button id="play-hand" class="primary">Play with hand tracking</button>
           <button id="play-mouse">Play with mouse &amp; keys</button>
+          <button id="toggle-controls" type="button" class="ghost" aria-expanded="false">Spells &amp; gestures</button>
         </div>
-        <div class="hand-pick">
-          <span class="hand-title">Casting hand</span>
-          <div class="seg" id="hand-seg" role="radiogroup" aria-label="Casting hand">
-            <i class="thumb"></i>
-            <button type="button" role="radio" data-hand="left">Left</button>
-            <button type="button" role="radio" data-hand="right">Right</button>
+
+        <div class="title-meta">
+          <div class="hand-pick">
+            <span class="hand-title">Casting hand</span>
+            <div class="seg" id="hand-seg" role="radiogroup" aria-label="Casting hand">
+              <i class="thumb"></i>
+              <button type="button" role="radio" data-hand="left">Left</button>
+              <button type="button" role="radio" data-hand="right">Right</button>
+            </div>
           </div>
-          <span class="hand-hint">Wrong hand tracked? Your camera may be mirrored, pick the other one. <b>J</b> switches in game.</span>
+          <div class="mood-pick">
+            <span class="hand-title">Sky</span>
+            <div class="mood-pills" id="mood-pills" role="radiogroup" aria-label="Sky mood">
+              <button type="button" data-mood="meadow" aria-checked="true">Meadow</button>
+              <button type="button" data-mood="sunset" aria-checked="false">Sunset</button>
+              <button type="button" data-mood="twilight" aria-checked="false">Twilight</button>
+            </div>
+          </div>
         </div>
         <div id="menu-status"></div>
-        <div class="howto">
-          <div><b>Cleave</b><span>Pinch &amp; drag a line in time-slow, release to slice</span><kbd>1 / LMB</kbd></div>
-          <div><b>Fireball</b><span>Point index finger and flick forward</span><kbd>2 / RMB</kbd></div>
-          <div><b>Force Push</b><span>Push an open palm toward the camera</span><kbd>3 / E</kbd></div>
-          <div><b>Meteor</b><span>Make a fist and slam it down</span><kbd>4 / Q</kbd></div>
-          <div><b>Zenith ☀</b><span>Hold Peace sign ✌ to levitate &amp; summon the sun, release to hurl</span><kbd>5 / F</kbd></div>
-          <div><b>Lightning ⚡</b><span>Horns sign 🤘 (index &amp; pinky) and flick for chain bolts</span><kbd>6 / G</kbd></div>
-          <div><b>Move</b><span>Other hand: pinch &amp; drag like a joystick (full forward sprints)</span><kbd>WASD</kbd></div>
-        </div>
-        <p class="keys">Shift run · Space jump · V first/third person · R rebuild valley · M sound</p>
       </div>
     </div>
 
-    <div id="loading"><div class="bar"><i></i></div><span>Summoning the valley…</span></div>
+    <!-- Stylized Arcane Astrolabe Loading Screen -->
+    <div id="loading">
+      <div class="load-aura" aria-hidden="true"></div>
+      <div class="load-seal" aria-hidden="true">
+        <svg viewBox="0 0 120 120" fill="none">
+          <circle class="ring-outer" cx="60" cy="60" r="52" stroke="url(#lg1)" stroke-width="1.6" stroke-dasharray="10 6 3 6" />
+          <circle class="ring-mid" cx="60" cy="60" r="39" stroke="url(#lg2)" stroke-width="1.4" stroke-dasharray="18 8" />
+          <polygon class="star-a" points="60,18 96,81 24,81" stroke="#ffe082" stroke-width="1.2" opacity="0.72" />
+          <polygon class="star-b" points="60,102 24,39 96,39" stroke="#8fd8ff" stroke-width="1.2" opacity="0.72" />
+          <polygon class="gem" points="60,44 70,60 60,76 50,60" fill="url(#lg3)" />
+          <defs>
+            <linearGradient id="lg1" x1="0" y1="0" x2="120" y2="120">
+              <stop offset="0%" stop-color="#c9b2ff" />
+              <stop offset="50%" stop-color="#8fd8ff" />
+              <stop offset="100%" stop-color="#ffe066" />
+            </linearGradient>
+            <linearGradient id="lg2" x1="120" y1="0" x2="0" y2="120">
+              <stop offset="0%" stop-color="#ffe066" />
+              <stop offset="100%" stop-color="#8fd8ff" />
+            </linearGradient>
+            <linearGradient id="lg3" x1="60" y1="44" x2="60" y2="76">
+              <stop offset="0%" stop-color="#ffffff" />
+              <stop offset="55%" stop-color="#8fd8ff" />
+              <stop offset="100%" stop-color="#b693ff" />
+            </linearGradient>
+          </defs>
+        </svg>
+      </div>
+      <div class="load-title">WIZARD</div>
+      <div class="bar"><i></i></div>
+      <span class="load-msg">Weaving the sunlit meadow…</span>
+    </div>
 
     <script type="module" src="/src/main.ts"></script>
   </body>

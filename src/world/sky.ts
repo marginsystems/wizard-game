@@ -7,13 +7,19 @@ import { fbm, mulberry32 } from '../util.ts';
  * colour, so distant hills dissolve into the sky the way they do in the reference.
  */
 
+export type SkyMood = 'meadow' | 'sunset' | 'twilight';
+
 export interface Lighting {
   sun: THREE.DirectionalLight;
   sunDir: THREE.Vector3;
   hemi: THREE.HemisphereLight;
+  mood: SkyMood;
+  /** Cycle Sunlit Meadow -> Golden Sunset -> Enchanted Twilight. */
+  cycleMood(): SkyMood;
+  setMood(m: SkyMood): void;
   /** Keeps the shadow frustum centred on the player. */
   follow(target: THREE.Vector3): void;
-  /** Keeps the dome on the camera and drifts the clouds. */
+  /** Keeps the dome on the camera, drifts the clouds, and smoothly blends moods. */
   tick(camera: THREE.Camera, dt: number): void;
 }
 
@@ -33,8 +39,8 @@ const SKY_VERT = /* glsl */ `
 `;
 
 const SKY_FRAG = /* glsl */ `
-  uniform vec3 uZenith, uMid, uHaze, uSunDir;
-  uniform float uTime;
+  uniform vec3 uZenith, uMid, uHaze, uSunDir, uSunTint;
+  uniform float uTime, uStars, uCloudBright;
   varying vec3 vDir;
   float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
   float n2(vec2 p) {
@@ -53,8 +59,22 @@ const SKY_FRAG = /* glsl */ `
     vec3 col = mix(uHaze, uMid, smoothstep(0.0, 0.28, y));
     col = mix(col, uZenith, smoothstep(0.22, 0.95, y));
     float sd = max(dot(d, uSunDir), 0.0);
-    col += vec3(1.0, 0.86, 0.6) * (pow(sd, 6.0) * 0.18 + pow(sd, 64.0) * 0.4);
-    col += vec3(1.6, 1.45, 1.2) * smoothstep(0.9993, 0.9997, sd);
+    col += uSunTint * (pow(sd, 6.0) * 0.24 + pow(sd, 64.0) * 0.45);
+    col += (uSunTint * 1.65) * smoothstep(0.9992, 0.9997, sd);
+
+    // Twinkling stars in Enchanted Twilight!
+    if (uStars > 0.01 && y > 0.05) {
+      vec2 suv = d.xz / (y + 0.35) * 85.0;
+      vec2 cell = floor(suv);
+      float rnd = h21(cell);
+      if (rnd > 0.965) {
+        vec2 f = fract(suv) - 0.5;
+        float dist = length(f);
+        float twinkle = 0.55 + 0.45 * sin(uTime * (2.5 + rnd * 4.0) + rnd * 60.0);
+        float star = smoothstep(0.22, 0.03, dist) * twinkle * smoothstep(0.05, 0.35, y) * uStars;
+        col += vec3(0.95, 0.94, 1.35) * star * 1.4;
+      }
+    }
 
     // Cumulus on a plane above the valley.
     if (y > 0.0) {
@@ -63,13 +83,13 @@ const SKY_FRAG = /* glsl */ `
       float detail = fbm(uv * 4.3 + 3.1);
       float n = base * 0.78 + detail * 0.32;
       float cover = smoothstep(0.56, 0.78, n);
-      // Light from the sun side, shaded underneath.
       vec2 toSun = normalize(uSunDir.xz + 1e-4) * 0.05;
       float lit = clamp((n - (fbm((uv + toSun) * 1.1) * 0.78 + detail * 0.32)) * 6.0 + 0.6, 0.0, 1.0);
-      vec3 cloud = mix(vec3(0.72, 0.78, 0.9), vec3(1.25, 1.22, 1.15), lit);
-      cloud = mix(cloud, vec3(1.0, 1.0, 1.02), (1.0 - smoothstep(0.6, 0.9, cover)) * 0.3);
+      vec3 cloudShadow = mix(vec3(0.18, 0.16, 0.34), vec3(0.72, 0.78, 0.9), uCloudBright);
+      vec3 cloudLit = mix(vec3(0.42, 0.38, 0.66), uSunTint * 1.24, uCloudBright);
+      vec3 cloud = mix(cloudShadow, cloudLit, lit);
       float fade = smoothstep(0.02, 0.22, y);
-      col = mix(col, cloud, cover * fade * 0.95);
+      col = mix(col, cloud, cover * fade * 0.92);
       col = mix(col, uHaze, (1.0 - smoothstep(0.0, 0.12, y)) * 0.5);
     } else {
       col = uHaze;
@@ -88,8 +108,14 @@ function skyDome(sunDir: THREE.Vector3): THREE.Mesh<THREE.SphereGeometry, THREE.
     depthWrite: false,
     fog: false,
     uniforms: {
-      uZenith: { value: ZENITH }, uMid: { value: MID }, uHaze: { value: HAZE },
-      uSunDir: { value: sunDir }, uTime: { value: 0 },
+      uZenith: { value: ZENITH.clone() },
+      uMid: { value: MID.clone() },
+      uHaze: { value: HAZE.clone() },
+      uSunDir: { value: sunDir.clone() },
+      uSunTint: { value: new THREE.Color(1.0, 0.88, 0.62) },
+      uTime: { value: 0 },
+      uStars: { value: 0 },
+      uCloudBright: { value: 1 },
     },
   });
   const m = new THREE.Mesh(new THREE.SphereGeometry(1000, 48, 24), mat);
@@ -149,8 +175,11 @@ export function setupSky(scene: THREE.Scene, renderer: THREE.WebGLRenderer): Lig
   const sky = skyDome(sunDir);
   scene.add(sky);
   const range = new THREE.Group();
-  range.add(mountains(sunDir, false), mountains(sunDir, true));
+  const foothills = mountains(sunDir, false);
+  const highPeaks = mountains(sunDir, true);
+  range.add(foothills, highPeaks);
   scene.add(range);
+  const mtnMats = [foothills.material as THREE.MeshBasicMaterial, highPeaks.material as THREE.MeshBasicMaterial];
 
   // Image-based light from the sky itself.
   const envScene = new THREE.Scene();
@@ -177,12 +206,48 @@ export function setupSky(scene: THREE.Scene, renderer: THREE.WebGLRenderer): Lig
   sun.shadow.intensity = 0.75;
   scene.add(sun, sun.target);
 
+  const MOODS: Record<SkyMood, {
+    zenith: THREE.Color; mid: THREE.Color; haze: THREE.Color; sunTint: THREE.Color; mtnTint: THREE.Color;
+    sunCol: THREE.Color; sunInt: number; hemiSky: THREE.Color; hemiGround: THREE.Color; hemiInt: number;
+    sunElev: number; sunAz: number; stars: number; cloudBright: number; fogDensity: number;
+  }> = {
+    meadow: {
+      zenith: ZENITH, mid: MID, haze: HAZE, sunTint: new THREE.Color(1.0, 0.88, 0.62), mtnTint: new THREE.Color(1, 1, 1),
+      sunCol: lin(1, 0.94, 0.81), sunInt: 3.05, hemiSky: lin(0.72, 0.85, 1), hemiGround: lin(0.41, 0.49, 0.34), hemiInt: 1.9,
+      sunElev: 36, sunAz: -62, stars: 0, cloudBright: 1.0, fogDensity: 0.0052,
+    },
+    sunset: {
+      zenith: lin(0.16, 0.20, 0.46), mid: lin(0.72, 0.38, 0.40), haze: lin(0.96, 0.64, 0.42), sunTint: new THREE.Color(1.25, 0.62, 0.25), mtnTint: lin(0.92, 0.58, 0.48),
+      sunCol: lin(1.0, 0.66, 0.38), sunInt: 2.9, hemiSky: lin(0.88, 0.56, 0.62), hemiGround: lin(0.36, 0.24, 0.20), hemiInt: 1.55,
+      sunElev: 13, sunAz: -35, stars: 0.22, cloudBright: 0.9, fogDensity: 0.0062,
+    },
+    twilight: {
+      zenith: lin(0.03, 0.04, 0.14), mid: lin(0.08, 0.11, 0.28), haze: lin(0.14, 0.16, 0.32), sunTint: new THREE.Color(0.62, 0.72, 1.1), mtnTint: lin(0.18, 0.21, 0.38),
+      sunCol: lin(0.62, 0.76, 1.0), sunInt: 1.35, hemiSky: lin(0.30, 0.38, 0.68), hemiGround: lin(0.12, 0.16, 0.20), hemiInt: 1.05,
+      sunElev: 28, sunAz: 48, stars: 1.0, cloudBright: 0.18, fogDensity: 0.0068,
+    },
+  };
+  const ORDER: SkyMood[] = ['meadow', 'sunset', 'twilight'];
+  let currentMood: SkyMood = 'meadow';
+  const targetSunDir = sunDir.clone();
+
   const texel = 140 / 4096;
   let t = 0;
-  return {
+  const lighting: Lighting = {
     sun,
     sunDir,
     hemi,
+    get mood() { return currentMood; },
+    setMood(m) {
+      currentMood = m;
+      const cfg = MOODS[m];
+      targetSunDir.setFromSphericalCoords(1, THREE.MathUtils.degToRad(90 - cfg.sunElev), THREE.MathUtils.degToRad(cfg.sunAz));
+    },
+    cycleMood() {
+      const next = ORDER[(ORDER.indexOf(currentMood) + 1) % ORDER.length]!;
+      this.setMood(next);
+      return next;
+    },
     follow(target) {
       const x = Math.round(target.x / texel) * texel, z = Math.round(target.z / texel) * texel;
       sun.target.position.set(x, target.y, z);
@@ -190,9 +255,31 @@ export function setupSky(scene: THREE.Scene, renderer: THREE.WebGLRenderer): Lig
     },
     tick(camera, dt) {
       t += dt;
+      const cfg = MOODS[currentMood];
+      const k = 1 - Math.exp(-3.2 * dt);
+      const u = sky.material.uniforms;
+      (u['uZenith']!.value as THREE.Color).lerp(cfg.zenith, k);
+      (u['uMid']!.value as THREE.Color).lerp(cfg.mid, k);
+      (u['uHaze']!.value as THREE.Color).lerp(cfg.haze, k);
+      (u['uSunTint']!.value as THREE.Color).lerp(cfg.sunTint, k);
+      u['uStars']!.value += (cfg.stars - (u['uStars']!.value as number)) * k;
+      u['uCloudBright']!.value += (cfg.cloudBright - (u['uCloudBright']!.value as number)) * k;
+      sunDir.lerp(targetSunDir, k).normalize();
+      (u['uSunDir']!.value as THREE.Vector3).copy(sunDir);
+      sun.color.lerp(cfg.sunCol, k);
+      sun.intensity += (cfg.sunInt - sun.intensity) * k;
+      hemi.color.lerp(cfg.hemiSky, k);
+      hemi.groundColor.lerp(cfg.hemiGround, k);
+      hemi.intensity += (cfg.hemiInt - hemi.intensity) * k;
+      for (const mm of mtnMats) mm.color.lerp(cfg.mtnTint, k);
+      if (scene.fog instanceof THREE.FogExp2) {
+        scene.fog.color.lerp(cfg.haze, k);
+        scene.fog.density += (cfg.fogDensity - scene.fog.density) * k;
+      }
       sky.position.copy(camera.position);
       range.position.set(camera.position.x * 0.9, 0, camera.position.z * 0.9);
-      sky.material.uniforms['uTime']!.value = t;
+      u['uTime']!.value = t;
     },
   };
+  return lighting;
 }
