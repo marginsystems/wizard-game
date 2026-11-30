@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { RAPIER, type Body, type Physics } from './physics.ts';
 import { type Kit, piece, pieceBox } from './world/kit.ts';
 import { centroidOf, hullPoints, meshOfParts, partsOf, shatterParts, splitParts, type Part } from './slice.ts';
-import { heightAt } from './world/terrain.ts';
+import { heightAt, pathDistance, STREAM_HALF_WIDTH, streamInfo } from './world/terrain.ts';
 import { mulberry32, Spring } from './util.ts';
 import type { Effects } from './fx/effects.ts';
 import type { Sfx } from './audio.ts';
@@ -304,47 +304,40 @@ export class Destructibles {
   }
 }
 
-/** Where everything breakable sits in the village. */
+/** Where everything breakable sits: a training yard below the spawn rise and the cottage yard. */
 export function placeDestructibles(d: Destructibles, blocked: (x: number, z: number, m: number) => boolean): void {
   const rand = mulberry32(99);
-  const ok = (x: number, z: number): boolean => !blocked(x, z, 0.4);
-  // Training yard in front of the spawn point.
-  d.pyramid('Crate_Old', -8, 18, 4, 0.1);
-  d.pyramid('Crate_Old', 9, 21, 3, -0.15);
-  d.pyramid('Barrel', 13, 9, 3, 0.4);
-  for (let i = 0; i < 6; i++) d.add('Barrel', 4 + (i % 3) * 0.9, 7 + Math.floor(i / 3) * 0.9, rand() * 6);
-  d.add('Barrel_Stack', -13, 8, 0.6);
-  d.add('Hay_Bales', 15, 3, 0.3);
-  d.add('Haystack', -15, 2, 0);
-  d.add('Woodpile', 12, 27, -0.4);
-  d.add('Sack_Pile', -12, 24, 0.9);
-  d.add('Signpost', 3.4, 31, 0.2);
-  d.add('Cart_Broken', -5, -24, 0.7);
-  d.add('Bench_Wood', 7.5, -1.5, -Math.PI / 2);
-  d.add('Bench_Wood', -7.5, -2.5, Math.PI / 2);
-  d.add('Trough', -18, -6, 0.2);
-  // Scarecrow targets.
-  for (let i = 0; i < 5; i++) d.add('Scarecrow', -12 + i * 6, -30 - (i % 2) * 1.5, rand() * 0.6 - 0.3);
-  // Fences along the spawn path.
-  for (let z = 36; z <= 52; z += 2.1) {
-    d.add('Fence_Wood', -3.4, z, Math.PI / 2);
-    d.add('Fence_Wood', 3.6, z, Math.PI / 2);
+  const ok = (x: number, z: number): boolean =>
+    !blocked(x, z, 0.4) && pathDistance(x, z) > 1.8 && streamInfo(x, z).d > STREAM_HALF_WIDTH + 1.5;
+  // Training yard on the meadow to the right of the spawn path, out of the view down to the hamlet.
+  d.pyramid('Crate_Old', 16, 26, 4, -0.15);
+  d.pyramid('Crate_Old', 24, 20, 3, 0.1);
+  d.pyramid('Barrel', 20, 31, 3, 0.4);
+  for (let i = 0; i < 6; i++) d.add('Barrel', 12 + (i % 3) * 0.9, 20 + Math.floor(i / 3) * 0.9, rand() * 6);
+  d.add('Signpost', -1.6, 4.5, 0.2);
+  // Scarecrow targets down the right-hand meadow.
+  for (let i = 0; i < 5; i++) d.add('Scarecrow', 20 + i * 3.5, 12 - i * 2.5, rand() * 0.6 - 0.3);
+  // The cottage yard.
+  d.add('Hay_Bales', -17, -5, 0.3);
+  d.add('Haystack', -21, -9, 0);
+  d.add('Woodpile', -3.2, -15, Math.PI / 2);
+  d.add('Sack_Pile', -14, -8.5, 0.9);
+  d.add('Barrel_Stack', -14.5, -16, 0.6);
+  d.add('Cart_Broken', -15, 0, 0.7);
+  d.add('Bench_Wood', 2.6, -12, -Math.PI / 2);
+  d.add('Trough', -4, -8.5, 0.2);
+  // A garden fence in front of the cottage, open where the path comes in.
+  for (const x of [-17, -14.9, -12.8, -3.6, -1.5]) d.add('Fence_Wood', x, -7.2, 0);
+  // Field-stone walls along the east path.
+  for (let i = 0; i < 7; i++) {
+    const x = 6 + i * 2.6, z = -2 - i * 1.15;
+    if (ok(x, z)) d.add('Wall_Field_Stone', x, z, 0.42);
   }
-  // Stone walls along the east road.
-  for (let i = 0; i < 6; i++) {
-    const x = 22 + i * 2.6, z = -9 + i * 0.6;
-    if (ok(x, z)) d.add('Wall_Field_Stone', x, z, -0.2);
-  }
-  // A little graveyard by the keep.
-  for (let i = 0; i < 8; i++) {
-    const x = -24 + (i % 4) * 2.6, z = -38 + Math.floor(i / 4) * 3;
-    if (ok(x, z)) d.add(['Tombstone_Round', 'Tombstone_Celtic', 'Tombstone_Lancet'][i % 3]!, x, z, rand() * 0.3 - 0.15);
-  }
-  // Loose barrels and crates around the village.
-  for (let i = 0; i < 26; i++) {
-    const a = rand() * Math.PI * 2, r = 10 + rand() * 30;
-    const x = Math.cos(a) * r, z = Math.sin(a) * r;
-    if (!ok(x, z) || Math.hypot(x, z - 34) < 4) continue;
+  // Loose barrels and crates around the cottage and the yard.
+  for (let i = 0; i < 16; i++) {
+    const a = rand() * Math.PI * 2, r = 6 + rand() * 7;
+    const x = -9 + Math.cos(a) * r, z = -12 + Math.sin(a) * r;
+    if (!ok(x, z)) continue;
     d.add(rand() < 0.5 ? 'Barrel' : 'Crate_Old', x, z, rand() * 6);
   }
 }

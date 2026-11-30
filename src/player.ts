@@ -3,6 +3,9 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { RAPIER, type Physics } from './physics.ts';
 import type { Input } from './input.ts';
 import { clamp, damp, Spring } from './util.ts';
+import { heightAt } from './world/terrain.ts';
+
+const SPAWN_X = 0, SPAWN_Z = 36;
 
 /**
  * The wizard: the Movement Lab hero rig with a pointed hat and a staff, a Rapier
@@ -26,7 +29,7 @@ interface LocoPair { lower: THREE.AnimationAction; upper: THREE.AnimationAction;
 
 export class Player {
   readonly root = new THREE.Group();
-  readonly position = new THREE.Vector3(0, 4, 36);
+  readonly position = new THREE.Vector3(SPAWN_X, heightAt(SPAWN_X, SPAWN_Z) + 1.2, SPAWN_Z);
   readonly velocity = new THREE.Vector3();
   yaw = 0;
   pitch = -0.08;
@@ -248,7 +251,7 @@ export class Player {
     this.controller.computeColliderMovement(this.collider, desired, RAPIER.QueryFilterFlags.EXCLUDE_SENSORS);
     const m = this.controller.computedMovement();
     this.position.x += m.x; this.position.y += m.y; this.position.z += m.z;
-    if (this.position.y < -20) this.position.set(0, 6, 36);
+    if (this.position.y < heightAt(this.position.x, this.position.z) - 20) this.position.set(SPAWN_X, heightAt(SPAWN_X, SPAWN_Z) + 2, SPAWN_Z);
     this.body.setNextKinematicTranslation(this.position);
     this.grounded = this.controller.computedGrounded();
     if (this.grounded && !this.wasGrounded) this.landKick = 1;
