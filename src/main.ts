@@ -53,7 +53,6 @@ async function main(): Promise<void> {
 
   const terrain = buildTerrain();
   scene.add(terrain.mesh);
-  const ground = new Ground(physics, terrain);
   const lighting = setupSky(scene, renderer);
   progress(0.2);
 
@@ -77,6 +76,8 @@ async function main(): Promise<void> {
   scene.add(town.group);
   scene.add(scatterNature(nature, terrain, physics, town));
   commitGrass(terrain);
+  // After the layout has cleared grass, so the ground remembers the post-layout grass baseline.
+  const ground = new Ground(physics, terrain);
   const field = createFieldUniforms();
   field.uSunDir.value.copy(lighting.sunDir);
   // The grass shades itself; feed it the same light the rest of the scene gets (three divides by pi).

@@ -204,6 +204,11 @@ function clipGeometry(g: THREE.BufferGeometry, plane: THREE.Plane, segs: Segment
       const di = d[i]!, dj = d[j]!;
       chans.forEach((ch, ci) => { const s = lv[ci]!; for (let q = 0; q < ch.size; q++) s[count * ch.size + q] = ch.src[i * ch.size + q]!; });
       const vi = count++;
+      if (Math.abs(di) <= EPS) {
+        // Snap a tolerance-band vertex onto the plane so both sides get it exactly on the cut.
+        const s = lv[0]!, f = di / plane.normal.lengthSq();
+        s[vi * 3] = s[vi * 3]! - f * nx; s[vi * 3 + 1] = s[vi * 3 + 1]! - f * ny; s[vi * 3 + 2] = s[vi * 3 + 2]! - f * nz;
+      }
       if (di >= -EPS) polyA.push(vi);
       if (di <= EPS) polyB.push(vi);
       if (Math.abs(di) <= EPS) cut.push(vi);
