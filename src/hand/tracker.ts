@@ -25,6 +25,7 @@ export class HandTracker {
   running = false;
   private landmarker: HandLandmarker | null = null;
   private lastVideoTime = -1;
+  private opening: Promise<void> | null = null;
   private listeners: ((f: HandFrame | null) => void)[] = [];
   /**
    * MediaPipe's handedness label for the hand we follow. It labels hands as if
@@ -56,7 +57,13 @@ export class HandTracker {
 
   onFrame(fn: (f: HandFrame | null) => void): void { this.listeners.push(fn); }
 
-  async start(): Promise<void> {
+  /** Overlapping calls (e.g. a second click while the model loads) share one attempt. */
+  start(): Promise<void> {
+    if (!this.opening) this.opening = this.open().finally(() => { this.opening = null; });
+    return this.opening;
+  }
+
+  private async open(): Promise<void> {
     const stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user', frameRate: { ideal: 60 } }, audio: false });
     try {
       this.video.srcObject = stream;
