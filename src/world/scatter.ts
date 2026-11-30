@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { type NatureKit, NatureInstancer, natureBox } from './nature.ts';
+import { dressVerges } from './wildflowers.ts';
 import { clearGrass, heightAt, pathDistance, STREAM_HALF_WIDTH, streamInfo, type Terrain } from './terrain.ts';
 import type { Town } from './town.ts';
 import type { Physics } from '../physics.ts';
@@ -49,10 +50,10 @@ export function scatterNature(kit: NatureKit, terrain: Terrain, physics: Physics
   const pick = <T>(a: readonly T[]): T => a[Math.floor(rand() * a.length)]!;
   const leafTint = (): THREE.Color => {
     // Sunny lime to fresh green, a few warmer yellow-greens.
-    const c = lin(1.08, 1.12, 0.72);
+    const c = lin(0.94, 1.02, 0.94);
     const v = rand();
-    if (v < 0.25) c.multiply(lin(1.1, 1.04, 0.7));
-    else if (v < 0.5) c.multiply(lin(0.86, 0.98, 0.9));
+    if (v < 0.25) c.multiply(lin(1.06, 1.01, 0.82));
+    else if (v < 0.5) c.multiply(lin(0.84, 0.97, 1.06));
     return c.multiplyScalar(0.92 + rand() * 0.16);
   };
   const trees: { x: number; z: number; r: number }[] = [];
@@ -151,5 +152,6 @@ export function scatterNature(kit: NatureKit, terrain: Terrain, physics: Physics
     inst.place(big ? pick(ROCKS) : pick(PEBBLES), x, heightAt(x, z) - (big ? 0.35 : 0.05), z, rand() * 6.28, big ? 0.35 + rand() * 0.3 : 0.5 + rand() * 0.8, undefined, big);
   }
 
+  dressVerges(kit, inst, town);
   return inst.build();
 }

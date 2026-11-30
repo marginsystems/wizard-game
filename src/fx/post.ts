@@ -13,7 +13,9 @@ const ImpactShader = {
     uZoom: { value: 0 },
     uFlash: { value: 0 },
     uFlashColour: { value: new THREE.Color(1, 0.9, 0.7) },
-    uVignette: { value: 0.18 },
+    uVignette: { value: 0.13 },
+    uTravel: { value: 0 },
+    uPixel: { value: new THREE.Vector2(1, 1) },
     uCentre: { value: new THREE.Vector2(0.5, 0.5) },
   },
   vertexShader: /* glsl */ `
@@ -24,29 +26,38 @@ const ImpactShader = {
     uniform sampler2D tDiffuse;
     uniform float uAberration, uZoom, uFlash, uVignette;
     uniform vec3 uFlashColour;
-    uniform vec2 uCentre;
+    uniform vec2 uCentre, uPixel;
+    uniform float uTravel;
     varying vec2 vUv;
     void main() {
       vec2 d = vUv - uCentre;
-      vec3 col = vec3(0.0);
-      const int N = 8;
-      for (int i = 0; i < N; i++) {
-        float t = float(i) / float(N - 1);
-        vec2 uv = uCentre + d * (1.0 - uZoom * t * 0.12);
-        vec2 ab = d * uAberration * 0.012;
-        col.r += texture2D(tDiffuse, uv + ab).r;
-        col.g += texture2D(tDiffuse, uv).g;
-        col.b += texture2D(tDiffuse, uv - ab).b;
+      float edge = smoothstep(0.32, 0.66, length(d));
+      vec3 col;
+      if (uZoom + uAberration > 0.001) {
+        col = vec3(0.0);
+        const int N = 8;
+        for (int i = 0; i < N; i++) {
+          float t = float(i) / float(N - 1);
+          vec2 uv = uCentre + d * (1.0 - uZoom * t * 0.12);
+          vec2 ab = d * uAberration * 0.012;
+          col.r += texture2D(tDiffuse, uv + ab).r;
+          col.g += texture2D(tDiffuse, uv).g;
+          col.b += texture2D(tDiffuse, uv - ab).b;
+        }
+        col /= float(N);
+      } else {
+        col = texture2D(tDiffuse, vUv).rgb;
       }
-      col /= float(N);
-      // Grade: a soft, high-key painted look. Lifted shadows, gentle contrast,
-      // warm highlights and cool shade, with vivid but not harsh colour.
+      // Travel softening applies on top of either branch so it does not pop off during impacts.
+      if (edge * uTravel > 0.01) {
+        vec2 offset = normalize(d) * uPixel * (1.9 * uTravel * edge);
+        col = col * 0.5 + 0.25 * (texture2D(tDiffuse, vUv + offset).rgb + texture2D(tDiffuse, vUv - offset).rgb);
+      }
+      // Cool skylight in shade, with a warmer shoulder on sunlit surfaces.
       float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      col = max(mix(vec3(luma), col, 1.08), 0.0);
-      col = col * 0.9 + vec3(0.035, 0.045, 0.06) * (1.0 - smoothstep(0.0, 0.6, luma));
-      col *= mix(vec3(0.97, 1.0, 1.05), vec3(1.04, 1.01, 0.95), smoothstep(0.2, 0.8, luma));
-      float v = smoothstep(0.85, 0.2, length(d * vec2(1.0, 0.8)));
-      col *= mix(1.0 - uVignette, 1.0, v);
+      col *= mix(vec3(0.93, 0.99, 1.09), vec3(1.04, 1.01, 0.965), smoothstep(0.08, 0.85, luma));
+      col += vec3(0.006, 0.009, 0.016) * (1.0 - smoothstep(0.0, 0.27, luma));
+      col *= 1.0 - uVignette * edge;
       col += uFlashColour * uFlash;
       gl_FragColor = vec4(col, 1.0);
     }
@@ -68,12 +79,17 @@ export function createPost(renderer: THREE.WebGLRenderer, scene: THREE.Scene, ca
   const bloom = new UnrealBloomPass(new THREE.Vector2(size.x, size.y), 0.26, 0.6, 1.05);
   composer.addPass(bloom);
   const impact = new ShaderPass(ImpactShader);
+  impact.uniforms['uPixel']!.value.set(1 / size.x, 1 / size.y);
   composer.addPass(impact);
   composer.addPass(new OutputPass());
   return {
     composer,
     impact,
     bloom,
-    resize(w, h) { composer.setPixelRatio(renderer.getPixelRatio()); composer.setSize(w, h); bloom.resolution.set(w, h); },
+    resize(w, h) {
+      composer.setPixelRatio(renderer.getPixelRatio());
+      composer.setSize(w, h);
+      impact.uniforms['uPixel']!.value.set(1 / w, 1 / h);
+    },
   };
 }

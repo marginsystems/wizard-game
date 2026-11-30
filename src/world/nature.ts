@@ -36,14 +36,15 @@ function roundNormals(geo: THREE.BufferGeometry, amount: number): void {
   nor.needsUpdate = true;
 }
 
-function foliageMaterial(src: THREE.MeshStandardMaterial, tint: THREE.Color, sway: number): THREE.MeshLambertMaterial {
+function foliageMaterial(src: THREE.MeshStandardMaterial, tint: THREE.Color, sway: number, rounded: boolean): THREE.MeshLambertMaterial {
   const m = new THREE.MeshLambertMaterial({
     map: src.map,
     color: tint,
-    alphaTest: 0.45,
+    alphaTest: 0.38,
+    alphaToCoverage: true,
     side: THREE.DoubleSide,
   });
-  m.emissive = tint.clone().multiplyScalar(0.05);
+  m.emissive = tint.clone().multiplyScalar(0.014);
   if (m.map) m.map.colorSpace = THREE.SRGBColorSpace;
   m.onBeforeCompile = (sh) => {
     sh.uniforms['uNatureTime'] = natureTime;
@@ -60,10 +61,16 @@ function foliageMaterial(src: THREE.MeshStandardMaterial, tint: THREE.Color, swa
         }
         #endif`);
     // Lift the shaded side of the canopy a little, like light scattering through leaves.
-    sh.fragmentShader = sh.fragmentShader.replace('#include <aomap_fragment>', `#include <aomap_fragment>
-      reflectedLight.indirectDiffuse *= 1.15;`);
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <normal_fragment_begin>', `#include <normal_fragment_begin>
+        // The normals describe the entire crown. Both faces of a leaf share that orientation.
+        #ifdef DOUBLE_SIDED
+          ${rounded ? 'normal *= faceDirection;' : ''}
+        #endif`)
+      .replace('#include <aomap_fragment>', `#include <aomap_fragment>
+        reflectedLight.indirectDiffuse *= vec3(0.98, 1.04, 1.11);`);
   };
-  m.customProgramCacheKey = () => `foliage${sway.toFixed(3)}`;
+  m.customProgramCacheKey = () => `foliage${sway.toFixed(3)}-${rounded}`;
   return m;
 }
 
@@ -88,10 +95,12 @@ export async function loadNature(names: Record<string, NatureStyle>, onProgress:
       if (!(o instanceof THREE.Mesh)) return;
       const src = o.material as THREE.MeshStandardMaterial;
       if (FOLIAGE.test(src.name)) {
+        // Broaden the broadleaf crown around its trunk while retaining the original tree placements.
+        if (src.name === 'Leaves_NormalTree') o.geometry.scale(1.18, 1, 1.18);
         if (style.round !== 0) roundNormals(o.geometry, style.round ?? 0.8);
-        o.material = foliageMaterial(src, style.tint ?? new THREE.Color(1, 1, 1), style.sway ?? 0.02);
+        o.material = foliageMaterial(src, style.tint ?? new THREE.Color(1, 1, 1), style.sway ?? 0.02, style.round !== 0);
       } else {
-        const m = new THREE.MeshLambertMaterial({ map: src.map, color: src.color });
+        const m = new THREE.MeshLambertMaterial({ map: src.map, color: src.color, vertexColors: src.vertexColors });
         if (m.map) m.map.colorSpace = THREE.SRGBColorSpace;
         o.material = m;
       }
