@@ -284,7 +284,8 @@ async function main(): Promise<void> {
         } else if (c.button === 2) cast('fireball', { x: 0, y: -1 }, 0.5);
       }
     } else input.takeClicks();
-    for (const g of pendingGestures.splice(0)) if (playing) cast(g.spell, g.dir, g.power, handToNdc(g.at));
+    // Gesture dirs are already scaled by the webcam aspect; undo that here so cutThrough's viewport conversion yields the tracked swipe direction.
+    for (const g of pendingGestures.splice(0)) if (playing) cast(g.spell, { x: g.dir.x / gestures.aspect * camera.aspect, y: g.dir.y }, g.power, handToNdc(g.at));
 
     player.update(gdt, playing ? input : null, playing && input.locked);
     physics.step(gdt, () => {});
