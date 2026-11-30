@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { type Kit, KitInstancer, paintedCell, pieceBox } from './kit.ts';
-import { clearGrass, heightAt, pathDistance, type Terrain } from './terrain.ts';
+import { clearGrass, heightAt, type Terrain } from './terrain.ts';
 import type { Physics } from '../physics.ts';
 import { mulberry32 } from '../util.ts';
 import { KitCollector, type Placer } from './blueprint.ts';
@@ -8,8 +8,9 @@ import { mergeByMaterial, partsOf } from '../slice.ts';
 import type { Blueprint } from '../chunks.ts';
 
 /**
- * The village: Gothic houses assembled from the Movement Lab wall kit (2 m wall
- * pieces, 4 m storeys, battlements), a keep, a watchtower, a forest ring and rocks.
+ * The hamlet: a half-timbered cottage and a stone house assembled from the Movement
+ * Lab wall kit (2 m wall pieces, 4 m storeys), the kit's stone watchtower and a well.
+ * Trees, bushes and rocks are scattered separately (scatter.ts).
  */
 
 const STOREY = 4;
@@ -37,14 +38,10 @@ interface House {
 }
 
 const HOUSES: House[] = [
-  { cx: -16, cz: -15, w: 8, d: 6, storeys: 2, roof: 'gable', door: 's', timber: 'brace', roofColour: 0xa8432c, porch: true },
-  { cx: 15, cz: -17, w: 10, d: 6, storeys: 2, roof: 'battlement', door: 's', stone: true, turret: 'ne' },
-  { cx: -21, cz: 13, w: 6, d: 8, storeys: 1, roof: 'gable', door: 'n', roofColour: 0x4f5c78 },
-  { cx: 19, cz: 15, w: 8, d: 6, storeys: 1, roof: 'gable', door: 'n', timber: 'studs', roofColour: 0x9b3a2a, porch: true },
-  { cx: 0, cz: -46, w: 14, d: 12, storeys: 3, roof: 'battlement', door: 's', stone: true, turret: 'nw' },
-  { cx: -35, cz: -27, w: 6, d: 6, storeys: 2, roof: 'gable', door: 's', roofColour: 0x6d3b2a },
-  { cx: 37, cz: -25, w: 8, d: 8, storeys: 2, roof: 'gable', door: 's', timber: 'brace', roofColour: 0xb0502f },
-  { cx: -40, cz: 6, w: 8, d: 6, storeys: 1, roof: 'battlement', door: 'n', stone: true },
+  // The cottage the spawn path leads to, like the reference's half-timbered house.
+  { cx: -9, cz: -13, w: 8, d: 6, storeys: 1, roof: 'gable', door: 's', timber: 'studs', roofColour: 0xb23a26, porch: true },
+  // A stone house half hidden in the trees on the left.
+  { cx: -46, cz: -30, w: 6, d: 6, storeys: 2, roof: 'gable', door: 's', stone: true, roofColour: 0x5a6a8a },
 ];
 
 export interface Footprint { cx: number; cz: number; hw: number; hd: number }
@@ -215,8 +212,49 @@ function gableRoof(kit: Kit, h: House, wallTopY: number, extras: THREE.Group): n
   return gRise + 0.3;
 }
 
-const TREE_KINDS = ['Forest_Oak_A', 'Forest_Oak_B', 'Forest_Oak_C', 'Forest_Pine_A', 'Forest_Pine_B', 'Forest_Pine_C', 'Forest_Willow_A', 'Forest_Autumn_A', 'Forest_Oak_A', 'Forest_Oak_B'];
-const ROCK_KINDS = ['Rock_A', 'Rock_B', 'Rock_C', 'Rock_D'];
+/** A round stone tower with a crenellated top and a pennant, textured with the kit's stone cell. */
+function stoneTower(kit: Kit, x: number, z: number, extras: THREE.Group, physics: Physics): { y: number; radius: number } {
+  const stone = paintedCell(kit, 'Wall_2m_Stone') ?? paintedCell(kit, 'Wall_2m');
+  const radius = 3, height = 13;
+  let y = Infinity;
+  for (let a = 0; a < 8; a++) y = Math.min(y, heightAt(x + Math.cos(a) * radius, z + Math.sin(a) * radius));
+  y -= 0.3;
+  if (!stone) return { y, radius };
+  const col = new THREE.Color().setRGB(0.56, 0.54, 0.5, THREE.SRGBColorSpace);
+  const dark = new THREE.MeshLambertMaterial({ color: new THREE.Color().setRGB(0.1, 0.08, 0.07, THREE.SRGBColorSpace) });
+  const add = (geo: THREE.BufferGeometry, px: number, py: number, pz: number, ry = 0, mat: THREE.Material = stone.material): void => {
+    const m = new THREE.Mesh(mat === stone.material ? cellGeometry(geo, stone.uv, col) : geo, mat);
+    m.position.set(px, py, pz);
+    m.rotation.y = ry;
+    m.castShadow = m.receiveShadow = true;
+    extras.add(m);
+  };
+  add(new THREE.CylinderGeometry(radius * 0.94, radius * 1.06, height, 32), x, y + height / 2, z);
+  // Corbelled ledge, parapet and merlons.
+  add(new THREE.CylinderGeometry(radius * 1.16, radius * 0.96, 0.9, 32), x, y + height + 0.45, z);
+  add(new THREE.CylinderGeometry(radius * 1.16, radius * 1.16, 0.8, 32), x, y + height + 1.3, z);
+  const merlons = 12;
+  for (let i = 0; i < merlons; i++) {
+    const a = (i / merlons) * Math.PI * 2;
+    add(new THREE.BoxGeometry(0.95, 0.85, 0.55), x + Math.cos(a) * radius * 1.12, y + height + 2.1, z + Math.sin(a) * radius * 1.12, -a + Math.PI / 2);
+  }
+  // Slit windows and a door facing the valley.
+  for (const [h, a] of [[4, 0.2], [8.5, -0.5], [8.5, 1.3], [11, 0.6]] as const) {
+    const ang = Math.PI / 2 + a;
+    add(new THREE.BoxGeometry(0.42, 1.2, 0.3), x + Math.cos(ang) * radius * 0.97, y + h, z + Math.sin(ang) * radius * 0.97, -ang + Math.PI / 2, dark);
+  }
+  add(new THREE.BoxGeometry(1.3, 2.3, 0.4), x + Math.cos(1.75) * radius, y + 1.4, z + Math.sin(1.75) * radius, -1.75 + Math.PI / 2, dark);
+  // Pennant.
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 3.2, 6), dark);
+  pole.position.set(x, y + height + 2.9, z);
+  extras.add(pole);
+  const flag = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 0.9), new THREE.MeshLambertMaterial({ color: new THREE.Color().setRGB(0.78, 0.12, 0.1, THREE.SRGBColorSpace), side: THREE.DoubleSide }));
+  flag.position.set(x + 0.75, y + height + 3.95, z);
+  flag.castShadow = true;
+  extras.add(flag);
+  physics.addStaticCylinder(x, y + height / 2 + 1, z, height / 2 + 1.5, radius * 1.05);
+  return { y, radius };
+}
 
 export function buildTown(kit: Kit, terrain: Terrain, physics: Physics): Town {
   const group = new THREE.Group();
@@ -247,86 +285,29 @@ export function buildTown(kit: Kit, terrain: Terrain, physics: Physics): Town {
     clearGrass(terrain, h.cx, h.cz, hw + 0.2, hd + 0.2);
   }
 
-  // Watchtower, fountain, well and lamps: static landmarks.
-  const landmark = (name: string, x: number, z: number, ry: number, scale = 1, collider: 'box' | 'cyl' | 'breakable' = 'box'): void => {
-    const y = heightAt(x, z) - 0.05;
-    if (collider === 'breakable') {
-      const col = new KitCollector(kit);
-      col.place(name, x, y, z, ry, scale);
-      blueprint(name, col, null, true);
-    } else inst.place(name, x, y, z, ry, scale);
+  // The stone tower behind the cottage, and a well: static landmarks.
+  const landmark = (name: string, x: number, z: number, ry: number, scale = 1, collider: 'box' | 'cyl' = 'box'): void => {
     const b = pieceBox(kit, name);
     const size = b.getSize(new THREE.Vector3()).multiplyScalar(scale);
     const centre = b.getCenter(new THREE.Vector3()).multiplyScalar(scale);
-    if (collider === 'breakable') { /* the chunk brings its own collider */ }
-    else if (collider === 'cyl') physics.addStaticCylinder(x + centre.x, y + centre.y, z + centre.z, size.y / 2, Math.max(size.x, size.z) / 2 * 0.9);
+    let y = Infinity;
+    for (const dx of [-0.5, 0.5]) for (const dz of [-0.5, 0.5]) y = Math.min(y, heightAt(x + dx * size.x, z + dz * size.z));
+    y -= 0.05;
+    inst.place(name, x, y, z, ry, scale);
+    if (collider === 'cyl') physics.addStaticCylinder(x + centre.x, y + centre.y, z + centre.z, size.y / 2, Math.max(size.x, size.z) / 2 * 0.9);
     else physics.addStaticBox(x + centre.x, y + centre.y, z + centre.z, size.x / 2 * 0.9, size.y / 2, size.z / 2 * 0.9, ry);
     footprints.push({ cx: x, cz: z, hw: size.x / 2 + 0.8, hd: size.z / 2 + 0.8 });
     clearGrass(terrain, x, z, size.x / 2 * 0.8, size.z / 2 * 0.8, ry);
   };
-  landmark('Watchtower', 26, -48, 0.3, 1, 'breakable');
-  landmark('Fountain_Gothic', 0, -2, 0, 1, 'cyl');
-  landmark('Well_Stone', -9, 27, 0, 1, 'cyl');
-  landmark('Monument', -30, -48, 0.6, 1, 'breakable');
-  for (const [x, z] of [[8, 6], [-8, 6], [8, -10], [-8, -10]] as const) {
-    inst.place('Lamp_Gothic', x, heightAt(x, z), z, 0);
-    physics.addStaticCylinder(x, heightAt(x, z) + 1.5, z, 1.5, 0.15);
-  }
+  stoneTower(kit, -20, -24, extras, physics);
+  footprints.push({ cx: -20, cz: -24, hw: 4.2, hd: 4.2 });
+  clearGrass(terrain, -20, -24, 3.2, 3.2);
+  landmark('Well_Stone', 0, -12, 0, 1, 'cyl');
 
   const blocked = (x: number, z: number, margin: number): boolean => {
     for (const f of footprints) if (Math.abs(x - f.cx) < f.hw + margin && Math.abs(z - f.cz) < f.hd + margin) return true;
     return false;
   };
-
-  // Forest ring and scattered trees.
-  let trees = 0;
-  for (let tries = 0; tries < 9000 && trees < 520; tries++) {
-    const a = rand() * Math.PI * 2;
-    const r = 34 + Math.pow(rand(), 0.7) * 150;
-    const x = Math.cos(a) * r, z = Math.sin(a) * r;
-    const dens = THREE.MathUtils.smoothstep(r, 45, 95);
-    if (rand() > 0.12 + dens * 0.88) continue;
-    if (blocked(x, z, 3) || pathDistance(x, z) < 4.5) continue;
-    if (Math.hypot(x, z - 34) < 14) continue;
-    const kind = r > 110 && rand() < 0.6 ? `Forest_Pine_${'ABC'[Math.floor(rand() * 3)]}` : TREE_KINDS[Math.floor(rand() * TREE_KINDS.length)]!;
-    const s = 1.3 + rand() * 0.9;
-    const y = heightAt(x, z) - 0.1;
-    inst.place(kind, x, y, z, rand() * Math.PI * 2, s);
-    if (r < 120) physics.addStaticCylinder(x, y + 3, z, 3, 0.38 * s);
-    trees++;
-  }
-  // Big hero oaks framing the village, like the meadow trees in the reference.
-  for (const [x, z, s] of [[-26, 30, 2.4], [24, 34, 2.1], [-30, -6, 2.2], [30, 2, 2.6], [-12, -60, 2.3], [44, -40, 2.4], [-48, 18, 2.5]] as const) {
-    if (blocked(x, z, 3)) continue;
-    const y = heightAt(x, z) - 0.1;
-    inst.place(rand() < 0.5 ? 'Forest_Oak_A' : 'Forest_Oak_C', x, y, z, rand() * 6.28, s);
-    physics.addStaticCylinder(x, y + 3, z, 3, 0.4 * s);
-    footprints.push({ cx: x, cz: z, hw: 1.2 * s, hd: 1.2 * s });
-  }
-
-  // Rocks.
-  for (let i = 0; i < 90; i++) {
-    const a = rand() * Math.PI * 2, r = 26 + rand() * 150;
-    const x = Math.cos(a) * r, z = Math.sin(a) * r;
-    if (blocked(x, z, 2) || pathDistance(x, z) < 3) continue;
-    const kind = ROCK_KINDS[i % ROCK_KINDS.length]!;
-    const s = 0.6 + rand() * (r > 80 ? 2.2 : 1.1);
-    const y = heightAt(x, z) - 0.15 * s;
-    const ry = rand() * Math.PI * 2;
-    inst.place(kind, x, y, z, ry, s);
-    if (r < 120) {
-      const b = pieceBox(kit, kind), size = b.getSize(new THREE.Vector3()).multiplyScalar(s), c = b.getCenter(new THREE.Vector3()).multiplyScalar(s);
-      physics.addStaticBox(x, y + c.y, z, size.x * 0.4, size.y * 0.45, size.z * 0.4, ry);
-    }
-  }
-
-  // Bushes and mushrooms near the forest edge for texture.
-  for (let i = 0; i < 160; i++) {
-    const a = rand() * Math.PI * 2, r = 30 + rand() * 90;
-    const x = Math.cos(a) * r, z = Math.sin(a) * r;
-    if (blocked(x, z, 1.5) || pathDistance(x, z) < 2.5) continue;
-    inst.place(rand() < 0.75 ? 'Bush_Round' : 'Mushroom_Cluster', x, heightAt(x, z) - 0.05, z, rand() * 6.28, 0.8 + rand() * 0.8);
-  }
 
   group.add(inst.build());
   group.add(extras);

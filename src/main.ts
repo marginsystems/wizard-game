@@ -1,11 +1,14 @@
 import * as THREE from 'three';
 import { Physics, RAPIER } from './physics.ts';
-import { buildTerrain, commitGrass } from './world/terrain.ts';
+import { buildTerrain, commitGrass, heightAt } from './world/terrain.ts';
 import { Ground } from './world/ground.ts';
 import { setupSky } from './world/sky.ts';
 import { loadKits, loadTrimAtlas } from './world/kit.ts';
 import { buildTown } from './world/town.ts';
 import { createFieldUniforms, createMeadow } from './world/grass.ts';
+import { loadNature, natureTime } from './world/nature.ts';
+import { NATURE_MODELS, scatterNature } from './world/scatter.ts';
+import { createStream } from './world/water.ts';
 import { createPost } from './fx/post.ts';
 import { Effects, randomInSphere } from './fx/effects.ts';
 import { Destructibles, placeDestructibles } from './destructibles.ts';
@@ -32,12 +35,13 @@ async function main(): Promise<void> {
 
   const canvas = $<HTMLCanvasElement>('game');
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+  const MAX_DPR = Math.min(devicePixelRatio, 1.5);
+  renderer.setPixelRatio(MAX_DPR);
   renderer.setSize(innerWidth, innerHeight);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 0.95;
+  renderer.toneMapping = THREE.NeutralToneMapping;
+  renderer.toneMappingExposure = 1.0;
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.05, 1500);
@@ -66,14 +70,22 @@ async function main(): Promise<void> {
     chapel: 'assets/props/gothic_chapel.glb',
     monument: 'assets/props/monument.glb',
     gothic: 'assets/props/gothic.glb',
-  }, (d, t) => progress(0.2 + 0.55 * d / t));
+  }, (d, t) => progress(0.2 + 0.35 * d / t));
+  const nature = await loadNature(NATURE_MODELS, (d, t) => progress(0.55 + 0.2 * d / t));
 
   const town = buildTown(kit, terrain, physics);
   scene.add(town.group);
+  scene.add(scatterNature(nature, terrain, physics, town));
   commitGrass(terrain);
   const field = createFieldUniforms();
   field.uSunDir.value.copy(lighting.sunDir);
+  // The grass shades itself; feed it the same light the rest of the scene gets (three divides by pi).
+  field.uSunColour.value.copy(lighting.sun.color).multiplyScalar(lighting.sun.intensity / Math.PI);
+  field.uSkyColour.value.copy(lighting.hemi.color).multiplyScalar(lighting.hemi.intensity / Math.PI);
+  field.uGroundColour.value.copy(lighting.hemi.groundColor).multiplyScalar(lighting.hemi.intensity / Math.PI);
   scene.add(createMeadow(terrain.heightTexture, field));
+  const stream = createStream(lighting.sunDir, field.uSunColour.value);
+  scene.add(stream.mesh);
 
   const post = createPost(renderer, scene, camera);
   const fx = new Effects(scene, post, field);
@@ -210,7 +222,7 @@ async function main(): Promise<void> {
     player, camera, props, chunks, spells, ground, gestures, renderer, scene, post, fx,
     slash: (x: number, y: number, dx: number, dy: number) => cast('cleave', { x: dx, y: dy }, 0.6, { x, y }),
     look: (yaw: number, pitch: number) => { player.yaw = yaw; player.pitch = pitch; },
-    teleport: (x: number, z: number) => { player.position.set(x, player.position.y + 2, z); },
+    teleport: (x: number, z: number) => { player.position.set(x, heightAt(x, z) + 1.5, z); },
     start: (hand: boolean) => begin(hand),
   };
 
@@ -224,8 +236,23 @@ async function main(): Promise<void> {
   // ---- loop ------------------------------------------------------------------
   const clock = new THREE.Clock();
   const sparkle = new THREE.Color(1, 1.8, 3.2);
+  // Adaptive resolution: if frames run long for a second, render fewer pixels; recover when there is headroom.
+  let dpr = MAX_DPR, slowFor = 0, fastFor = 0;
+  const adaptResolution = (raw: number): void => {
+    if (document.hidden) return;
+    if (raw > 1 / 52) { slowFor += raw; fastFor = 0; } else if (raw < 1 / 75) { fastFor += raw; slowFor = 0; } else { slowFor = fastFor = 0; }
+    const next = slowFor > 1 ? Math.max(0.7, dpr - 0.15) : fastFor > 4 ? Math.min(MAX_DPR, dpr + 0.1) : dpr;
+    if (next !== dpr) {
+      dpr = next; slowFor = fastFor = 0;
+      renderer.setPixelRatio(dpr);
+      renderer.setSize(innerWidth, innerHeight);
+      post.resize(innerWidth, innerHeight);
+    }
+  };
   const frame = (): void => {
-    const dt = Math.min(clock.getDelta(), 1 / 20);
+    const raw = clock.getDelta();
+    adaptResolution(raw);
+    const dt = Math.min(raw, 1 / 20);
     const gdt = dt * fx.timeScale();
     now += dt;
 
@@ -256,6 +283,9 @@ async function main(): Promise<void> {
     fx.update(dt, gdt, camera);
     player.updateCamera(camera, dt, fx.shakeOffset, fx.shakeRot, fx.fov());
     lighting.follow(player.position);
+    lighting.tick(camera, dt);
+    natureTime.value += gdt;
+    stream.material.uniforms['uTime']!.value += gdt;
     sfx.setListener(camera.position);
 
     field.uTime.value += gdt;

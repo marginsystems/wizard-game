@@ -13,7 +13,7 @@ const ImpactShader = {
     uZoom: { value: 0 },
     uFlash: { value: 0 },
     uFlashColour: { value: new THREE.Color(1, 0.9, 0.7) },
-    uVignette: { value: 0.32 },
+    uVignette: { value: 0.18 },
     uCentre: { value: new THREE.Vector2(0.5, 0.5) },
   },
   vertexShader: /* glsl */ `
@@ -39,10 +39,12 @@ const ImpactShader = {
         col.b += texture2D(tDiffuse, uv - ab).b;
       }
       col /= float(N);
-      // Grade: richer colour and a little contrast, like a painted fantasy palette.
+      // Grade: a soft, high-key painted look. Lifted shadows, gentle contrast,
+      // warm highlights and cool shade, with vivid but not harsh colour.
       float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      col = max(mix(vec3(luma), col, 1.32), 0.0);
-      col = pow(col / 0.6, vec3(1.12)) * 0.6;
+      col = max(mix(vec3(luma), col, 1.08), 0.0);
+      col = col * 0.9 + vec3(0.035, 0.045, 0.06) * (1.0 - smoothstep(0.0, 0.6, luma));
+      col *= mix(vec3(0.97, 1.0, 1.05), vec3(1.04, 1.01, 0.95), smoothstep(0.2, 0.8, luma));
       float v = smoothstep(0.85, 0.2, length(d * vec2(1.0, 0.8)));
       col *= mix(1.0 - uVignette, 1.0, v);
       col += uFlashColour * uFlash;
@@ -63,7 +65,7 @@ export function createPost(renderer: THREE.WebGLRenderer, scene: THREE.Scene, ca
   const target = new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType, samples: 4 });
   const composer = new EffectComposer(renderer, target);
   composer.addPass(new RenderPass(scene, camera));
-  const bloom = new UnrealBloomPass(new THREE.Vector2(size.x, size.y), 0.5, 0.42, 1.8);
+  const bloom = new UnrealBloomPass(new THREE.Vector2(size.x, size.y), 0.26, 0.6, 1.05);
   composer.addPass(bloom);
   const impact = new ShaderPass(ImpactShader);
   composer.addPass(impact);
@@ -72,6 +74,6 @@ export function createPost(renderer: THREE.WebGLRenderer, scene: THREE.Scene, ca
     composer,
     impact,
     bloom,
-    resize(w, h) { composer.setSize(w, h); bloom.resolution.set(w, h); },
+    resize(w, h) { composer.setPixelRatio(renderer.getPixelRatio()); composer.setSize(w, h); bloom.resolution.set(w, h); },
   };
 }
