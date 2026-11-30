@@ -58,21 +58,28 @@ export class HandTracker {
 
   async start(): Promise<void> {
     const stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user', frameRate: { ideal: 60 } }, audio: false });
-    this.video.srcObject = stream;
-    await this.video.play();
-    const fileset = await FilesetResolver.forVisionTasks(new URL('mediapipe/wasm', document.baseURI).href.replace(/\/$/, ''));
-    const options = (delegate: 'GPU' | 'CPU') => ({
-      baseOptions: { modelAssetPath: MODEL_URL, delegate },
-      runningMode: 'VIDEO' as const,
-      numHands: 2,
-      minHandDetectionConfidence: 0.55,
-      minHandPresenceConfidence: 0.5,
-      minTrackingConfidence: 0.5,
-    });
     try {
-      this.landmarker = await HandLandmarker.createFromOptions(fileset, options('GPU'));
-    } catch {
-      this.landmarker = await HandLandmarker.createFromOptions(fileset, options('CPU'));
+      this.video.srcObject = stream;
+      await this.video.play();
+      const fileset = await FilesetResolver.forVisionTasks(new URL('mediapipe/wasm', document.baseURI).href.replace(/\/$/, ''));
+      const options = (delegate: 'GPU' | 'CPU') => ({
+        baseOptions: { modelAssetPath: MODEL_URL, delegate },
+        runningMode: 'VIDEO' as const,
+        numHands: 2,
+        minHandDetectionConfidence: 0.55,
+        minHandPresenceConfidence: 0.5,
+        minTrackingConfidence: 0.5,
+      });
+      try {
+        this.landmarker = await HandLandmarker.createFromOptions(fileset, options('GPU'));
+      } catch {
+        this.landmarker = await HandLandmarker.createFromOptions(fileset, options('CPU'));
+      }
+    } catch (e) {
+      // Release the camera so a retry does not leak this stream.
+      stream.getTracks().forEach((t) => t.stop());
+      this.video.srcObject = null;
+      throw e;
     }
     this.running = true;
   }

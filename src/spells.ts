@@ -337,6 +337,7 @@ export class Spells {
           light.release();
           this.scene.remove(core);
           core.geometry.dispose(); shell.geometry.dispose();
+          (core.material as THREE.Material).dispose(); (shell.material as THREE.Material).dispose();
           this.explode(explodeAt, 6.5 * power, 1);
           return false;
         }
@@ -480,6 +481,7 @@ export class Spells {
         if (k < 1) return true;
         light.release();
         this.scene.remove(rock);
+        glow.geometry.dispose(); (glow.material as THREE.Material).dispose();
         this.impact(target, 9 * power);
         return false;
       },
