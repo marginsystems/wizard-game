@@ -3,7 +3,7 @@ import { RAPIER, type Body, type Physics } from './physics.ts';
 import { type Kit, piece, pieceBox } from './world/kit.ts';
 import { centroidOf, freshCutMaterial, partsOf, shatterParts, splitParts, type Part } from './slice.ts';
 import type { Chunks } from './chunks.ts';
-import { heightAt, pathDistance, STREAM_HALF_WIDTH, streamInfo } from './world/terrain.ts';
+import { heightAt, PATHS, pathDistance, STREAM_HALF_WIDTH, streamInfo } from './world/terrain.ts';
 import { mulberry32, Spring } from './util.ts';
 import type { Effects } from './fx/effects.ts';
 import type { Sfx } from './audio.ts';
@@ -42,6 +42,8 @@ const MATERIAL_OF: Record<string, Template['material']> = {
   Fence_Wood: 'wood', Woodpile: 'wood', Trough: 'wood', Scarecrow: 'straw', Haystack: 'straw', Hay_Bales: 'straw',
   Sack_Pile: 'straw', Wall_Field_Stone: 'stone', Tombstone_Round: 'stone', Tombstone_Celtic: 'stone', Tombstone_Lancet: 'stone',
   Chapel_Pillar_Broken: 'stone', Fence_Iron: 'metal', Coffin: 'wood',
+  Lamp_Gothic: 'metal', Fence_Pillar: 'stone', Stump: 'wood', Log_Fallen: 'wood', Boulder_Mossy: 'stone',
+  Bell_Fallen: 'metal', Chapel_Rubble: 'stone', Rock_A: 'stone', Rock_B: 'stone', Rock_C: 'stone', Rock_D: 'stone',
 };
 
 const DENSITY: Record<Template['material'], number> = { wood: 0.45, stone: 1.6, straw: 0.25, metal: 2 };
@@ -86,6 +88,9 @@ export class Destructibles {
     this.templates.set(name, t);
     return t;
   }
+
+  /** A prop's size as placed (unrotated), for laying pieces out without overlap. */
+  sizeOf(name: string): THREE.Vector3 { return this.template(name).size; }
 
   add(name: string, x: number, z: number, rotY: number, y?: number): Prop {
     const template = this.template(name);
@@ -312,8 +317,11 @@ export function placeDestructibles(d: Destructibles, blocked: (x: number, z: num
   // A garden fence in front of the cottage, open where the path comes in.
   for (const x of [-17, -14.9, -12.8, -3.6, -1.5]) d.add('Fence_Wood', x, -7.2, 0);
   // Field-stone walls along the east path.
+  // Spaced by the piece's own length so neighbours never start overlapping
+  // (overlapping bodies shove each other apart as soon as anything wakes them).
+  const wallStep = d.sizeOf('Wall_Field_Stone').x + 0.12;
   for (let i = 0; i < 7; i++) {
-    const x = 6 + i * 2.6, z = -2 - i * 1.15;
+    const x = 6 + i * wallStep * Math.cos(0.42), z = -2 - i * wallStep * Math.sin(0.42);
     if (ok(x, z)) d.add('Wall_Field_Stone', x, z, 0.42);
   }
   // Loose barrels and crates around the cottage and the yard.
@@ -322,5 +330,127 @@ export function placeDestructibles(d: Destructibles, blocked: (x: number, z: num
     const x = -9 + Math.cos(a) * r, z = -12 + Math.sin(a) * r;
     if (!ok(x, z)) continue;
     d.add(rand() < 0.5 ? 'Barrel' : 'Crate_Old', x, z, rand() * 6);
+  }
+  placeMore(d, blocked);
+}
+
+/**
+ * The rest of the village and the meadow: a market by the well, lamps and fences
+ * along the spawn path, a woodcutter's yard, a hay field, a small graveyard and
+ * clusters of barrels, crates, logs and boulders dotted around the play area.
+ * Every spot is checked against buildings, trees, paths, the stream and the spawn.
+ */
+function placeMore(d: Destructibles, blocked: (x: number, z: number, m: number) => boolean): void {
+  const rand = mulberry32(4242);
+  const taken: { x: number; z: number; r: number }[] = [];
+  /** Free ground for a prop of radius r, at least `fromPath` off the path centre line. */
+  const free = (x: number, z: number, r = 0.8, fromPath = 2): boolean =>
+    !blocked(x, z, r * 0.6) && pathDistance(x, z) > fromPath + r * 0.5 && streamInfo(x, z).d > STREAM_HALF_WIDTH + 1.5 + r
+    && Math.hypot(x, z - 36) > 7 && !taken.some((t) => Math.hypot(t.x - x, t.z - z) < t.r + r);
+  const put = (name: string, x: number, z: number, ry: number, r = 0.8, fromPath = 2): boolean => {
+    if (!free(x, z, r, fromPath)) return false;
+    d.add(name, x, z, ry);
+    taken.push({ x, z, r });
+    return true;
+  };
+  /** A loose pile: `n` props of the given kinds jittered around a centre. */
+  const cluster = (names: string[], cx: number, cz: number, n: number, spread: number, r = 0.6): void => {
+    for (let i = 0, tries = 0; i < n && tries < n * 6; tries++) {
+      const a = rand() * Math.PI * 2, k = spread * Math.sqrt(rand());
+      if (put(names[Math.floor(rand() * names.length)]!, cx + Math.cos(a) * k, cz + Math.sin(a) * k, rand() * 6.28, r)) i++;
+    }
+  };
+  const pyramid = (name: string, x: number, z: number, rows: number, ry: number, r: number): void => {
+    if (!free(x, z, r)) return;
+    d.pyramid(name, x, z, rows, ry);
+    taken.push({ x, z, r });
+  };
+
+  // Market by the well: crate stacks, barrel rows, sacks, a cart and a bench.
+  pyramid('Crate_Old', 3.5, -19.5, 3, 0.2, 2);
+  pyramid('Barrel', 8, -16.5, 2, -0.3, 1.2);
+  for (let i = 0; i < 6; i++) put('Barrel', 6.2 + (i % 3) * 0.85, -21.2 + Math.floor(i / 3) * 0.85, rand() * 6, 0.45);
+  put('Cart_Broken', 10.5, -21, 2.4, 1.4);
+  put('Barrel_Stack', 1.2, -22.5, 0.4, 1);
+  put('Trough', 4, -15.5, 0, 0.9);
+  put('Bench_Wood', 6, -24.2, Math.PI, 0.9);
+  for (const [x, z] of [[1.5, -17.6], [5.4, -23], [9, -18.6]] as const) put('Sack_Pile', x, z, rand() * 6.28, 0.6);
+  cluster(['Crate_Old', 'Barrel', 'Sack_Pile'], 6, -19, 8, 6);
+
+  // Lamps, barrels and a fence along the path down from the spawn rise.
+  const path = PATHS[0]!;
+  let run = 0, nextLamp = 6, nextFence = 0, fenceLeft = 14, nextPile = 4;
+  for (let i = 1; i < path.length; i++) {
+    const [ax, az] = path[i - 1]!, [bx, bz] = path[i]!;
+    const seg = Math.hypot(bx - ax, bz - az);
+    if (bz > 32 || bz < -2) continue;
+    run += seg;
+    const tx = (bx - ax) / seg, tz = (bz - az) / seg;
+    // Perpendicular: +1 is the right-hand side walking down to the hamlet.
+    const side = (k: number, off: number): [number, number] => [bx - tz * off * k, bz + tx * off * k];
+    const along = Math.atan2(-tz, tx);
+    if (run >= nextLamp) {
+      const k = Math.floor(nextLamp / 11) % 2 ? 1 : -1;
+      const [x, z] = side(k, 2.3);
+      put('Lamp_Gothic', x, z, along, 0.4, 1.6);
+      nextLamp += 11;
+    }
+    if (run >= nextFence && fenceLeft > 0) {
+      const [x, z] = side(1, 3.4);
+      if (put('Fence_Wood', x, z, along, 0.9, 2)) fenceLeft--;
+      nextFence = run + 2.05;
+    }
+    if (run >= nextPile) {
+      const [x, z] = side(-1, 3.6 + rand());
+      cluster(rand() < 0.5 ? ['Barrel'] : ['Crate_Old', 'Barrel'], x, z, 2 + Math.floor(rand() * 2), 1.2, 0.5);
+      nextPile += 9 + rand() * 4;
+    }
+  }
+
+  // Woodcutter's yard along the east path.
+  pyramid('Crate_Old', 22, -24, 2, 0.5, 1.3);
+  put('Woodpile', 19, -21.5, 0.6, 0.9);
+  put('Woodpile', 20.6, -20.4, 0.6, 0.9);
+  put('Log_Fallen', 24.5, -20.5, 0.9, 1.9);
+  put('Stump', 18, -25, 0, 1);
+  put('Stump', 25.5, -26, 1.1, 1);
+  cluster(['Barrel', 'Crate_Old'], 21, -27.5, 4, 1.8, 0.5);
+
+  // A hay field off the west path.
+  for (const [x, z, ry] of [[-38, -1, 0.3], [-44, 3, 1.2], [-33, 5, 2], [-46, -5, 0.8]] as const) put('Haystack', x, z, ry, 1.4);
+  for (let i = 0; i < 5; i++) put('Hay_Bales', -40 + i * 2.1, 6.5 - i * 0.6, -0.28, 1);
+  put('Scarecrow', -40, 2.5, 0.4, 1);
+  put('Cart_Broken', -31, -1, 2.2, 1.4);
+  cluster(['Sack_Pile', 'Hay_Bales'], -36, 1, 3, 2.5, 0.7);
+
+  // A small graveyard between the stone tower and the stone house.
+  const gx = -30, gz = -28;
+  for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) {
+    const kinds = ['Tombstone_Round', 'Tombstone_Celtic', 'Tombstone_Lancet'];
+    put(kinds[(r + c) % 3]!, gx - 2 + c * 2, gz - 2 + r * 2.2, (rand() - 0.5) * 0.25, 0.5);
+  }
+  for (let i = 0; i < 3; i++) put('Fence_Iron', gx - 2.1 + i * 2.05, gz + 3.6, 0, 0.9);
+  for (let i = 0; i < 2; i++) put('Fence_Iron', gx - 4, gz - 1.4 + i * 2.05, Math.PI / 2, 0.9);
+  put('Fence_Pillar', gx - 4, gz + 3.6, 0, 0.4);
+  put('Lamp_Gothic', gx + 3.6, gz + 3.8, 0, 0.4);
+  put('Coffin', gx + 4, gz - 0.5, 1.4, 1);
+  put('Chapel_Pillar_Broken', gx + 2, gz - 5.5, 0.6, 1.6);
+  put('Chapel_Rubble', gx + 4.5, gz - 3.5, 0.2, 0.9);
+  put('Bell_Fallen', gx - 3.5, gz - 4.5, 2, 0.8);
+
+  // Clusters dotted through the meadow and around the hamlet, so something is always in reach.
+  const kinds: [string[], number, number][] = [
+    [['Barrel'], 3, 1.4], [['Crate_Old'], 3, 1.4], [['Crate_Old', 'Barrel'], 4, 1.8], [['Sack_Pile', 'Barrel'], 3, 1.4],
+    [['Log_Fallen'], 1, 0.5], [['Stump'], 1, 0.5], [['Boulder_Mossy'], 1, 0.5], [['Rock_A', 'Rock_B', 'Rock_C', 'Rock_D'], 2, 1.6],
+    [['Woodpile'], 1, 0.5], [['Hay_Bales'], 2, 1.6],
+  ];
+  for (let placed = 0, tries = 0; placed < 22 && tries < 600; tries++) {
+    const x = -10 + (rand() - 0.5) * 100, z = 4 + (rand() - 0.5) * 90;
+    if (!free(x, z, 2.2, 3)) continue;
+    const [names, n, spread] = kinds[placed % kinds.length]!;
+    const big = names[0] === 'Log_Fallen' || names[0] === 'Boulder_Mossy';
+    if (n === 1) put(names[0]!, x, z, rand() * 6.28, big ? 1.9 : 1);
+    else cluster(names, x, z, n, spread, 0.6);
+    placed++;
   }
 }

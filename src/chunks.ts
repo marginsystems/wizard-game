@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { RAPIER, type Body, type Physics } from './physics.ts';
-import { type Part, boundsOf, freshCutMaterial, hullPoints, meshOfParts, restingCutMaterial, shardMaterial, shatterParts, splitParts, vertexCount } from './slice.ts';
+import { type Part, boundsOf, freshCutMaterial, hullPoints, isCard, meshOfParts, restingCutMaterial, shardMaterial, shatterParts, splitParts, vertexCount } from './slice.ts';
 import type { Effects } from './fx/effects.ts';
 import type { Sfx } from './audio.ts';
 import { heightAt } from './world/terrain.ts';
@@ -128,14 +128,14 @@ export class Chunks {
     object.quaternion.copy(rot);
     this.group.add(object);
 
-    const desc = o.fixed ? RAPIER.RigidBodyDesc.fixed() : RAPIER.RigidBodyDesc.dynamic().setLinearDamping(0.06).setAngularDamping(0.3).setCcdEnabled(extent < 1.5);
+    const desc = o.fixed ? RAPIER.RigidBodyDesc.fixed() : RAPIER.RigidBodyDesc.dynamic().setLinearDamping(0.04).setAngularDamping(0.45).setCcdEnabled(extent < 1.5);
     desc.setTranslation(world.x, world.y, world.z).setRotation(rot);
     const rb = this.physics.world.createRigidBody(desc);
     const pts = hullPoints(own, 48);
     const hull = pts.length >= 12 ? RAPIER.ColliderDesc.convexHull(pts) : null;
     const size = box.getSize(new THREE.Vector3());
     const col = (hull ?? RAPIER.ColliderDesc.cuboid(Math.max(0.05, size.x / 2), Math.max(0.05, size.y / 2), Math.max(0.05, size.z / 2)))
-      .setDensity(DENSITY[o.stuff]).setFriction(o.slip ? 0.06 : 0.85).setRestitution(0.08);
+      .setDensity(DENSITY[o.stuff]).setFriction(o.slip ? 0.15 : 0.9).setRestitution(0.03);
     this.physics.world.createCollider(col, rb);
     if (!o.fixed) {
       if (o.vel) rb.setLinvel({ x: o.vel.x, y: o.vel.y, z: o.vel.z }, true);
@@ -267,20 +267,21 @@ export class Chunks {
           const slide = downhill.lengthSq() > 0.04 ? downhill : (swipe ?? dv).clone().setY(0);
           if (slide.lengthSq() < 0.01) slide.set(1, 0, 0);
           slide.normalize();
-          vel.addScaledVector(slide, 5 + 3 * k).add(new THREE.Vector3(0, 1.5, 0));
-          angvel = new THREE.Vector3().crossVectors(up, slide).multiplyScalar(0.7 + k);
+          // A small push only: gravity and the slope of the cut do the rest.
+          vel.addScaledVector(slide, 2.6 + 1.4 * k).add(new THREE.Vector3(0, 0.4, 0));
+          angvel = new THREE.Vector3().crossVectors(up, slide).multiplyScalar(0.45 + 0.45 * k);
         } else {
           // Halves fall away from the cut like a split log.
           const away = n.clone().setY(0).normalize().multiplyScalar(sign);
-          angvel = new THREE.Vector3().crossVectors(up, away).multiplyScalar(1.1 + 0.6 * k);
-          vel.addScaledVector(away, 2.2).add(new THREE.Vector3(0, 1.2, 0));
+          angvel = new THREE.Vector3().crossVectors(up, away).multiplyScalar(0.4 + 0.3 * k);
+          vel.addScaledVector(away, 0.9).add(new THREE.Vector3(0, 0.2, 0));
         }
       } else if (!fixed) {
         angvel = sn.av.clone()
-          .add(new THREE.Vector3((Math.random() - 0.5) * 4, (Math.random() - 0.5) * 4, (Math.random() - 0.5) * 4).multiplyScalar(k));
+          .add(new THREE.Vector3((Math.random() - 0.5) * 1.6, (Math.random() - 0.5) * 1.6, (Math.random() - 0.5) * 1.6).multiplyScalar(k));
       }
       void vol;
-      out.push(this.spawn(parts, frame, { fixed, stuff: c.stuff, colour: c.colour, owner: c.owner, gen: c.gen + 1, vel, angvel, slip: c.fixed && !fixed ? 1.4 : 0 }));
+      out.push(this.spawn(parts, frame, { fixed, stuff: c.stuff, colour: c.colour, owner: c.owner, gen: c.gen + 1, vel, angvel, slip: c.fixed && !fixed ? 0.9 : 0 }));
     }
     // Sparks and dust along the cut, where it meets the mesh.
     const at = plane.projectPoint(centreOfMass, new THREE.Vector3());
@@ -314,9 +315,10 @@ export class Chunks {
     out.normalize();
     const near = 1 / (1 + d * 0.15);
     const vel = this.pointVelocity(sn, mid).add(dv).addScaledVector(out, burst * (0.5 + Math.random() * 0.7) * near);
-    vel.x += (Math.random() - 0.5) * burst * 0.25;
-    vel.z += (Math.random() - 0.5) * burst * 0.25;
-    const spin = 3 + burst * 0.4;
+    vel.x += (Math.random() - 0.5) * burst * 0.12;
+    vel.z += (Math.random() - 0.5) * burst * 0.12;
+    // Heavy pieces tumble, they do not pinwheel.
+    const spin = 1.2 + burst * 0.18;
     const angvel = new THREE.Vector3((Math.random() - 0.5) * spin, (Math.random() - 0.5) * spin, (Math.random() - 0.5) * spin);
     return this.spawn(parts, frame, { stuff: c.stuff, colour: c.colour, owner: c.owner, gen: c.gen + 1, vel, angvel });
   }
@@ -448,10 +450,10 @@ export class Chunks {
         c.fading = 0;
         continue;
       }
-      // Big pieces that slam into something crumble.
+      // Big pieces that slam into something crumble (a felled tree crown lands whole).
       const v = rb.linvel();
       const speed = Math.hypot(v.x, v.y, v.z);
-      if (c.extent > 2.2 && c.gen < 4 && this.time - c.born > 0.2 && c.lastSpeed - speed > 6.5 && this.breaksThisFrame < 1) {
+      if (c.extent > 2.2 && c.gen < 4 && this.time - c.born > 0.2 && c.lastSpeed - speed > 8.5 && this.breaksThisFrame < 1 && !c.parts.some((p) => isCard(p.material))) {
         this.breaksThisFrame++;
         const at = this.centre(c);
         this.fx.shake(Math.min(0.5, c.extent * 0.05));

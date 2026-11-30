@@ -83,7 +83,7 @@ export class CamOverlay {
     }
     if (other) {
       // The movement hand, quieter than the casting hand.
-      const steerColour = steer === 'move' ? '#9dffb0' : steer === 'look' ? '#ffe28a' : 'rgba(220, 230, 255, 0.55)';
+      const steerColour = steer === 'grab' ? '#9dffb0' : 'rgba(220, 230, 255, 0.55)';
       const pts = other.image.map(map);
       g.strokeStyle = steerColour;
       g.lineWidth = 1.6 * dpr;
@@ -105,7 +105,7 @@ export class CamOverlay {
     }
     g.restore();
     const cast = frame ? `${POSE_LABEL[state.pose]}${state.armed ? '' : ' · cast'}` : this.otherHand ? `Show your ${this.hand} hand · J swaps` : 'No hand';
-    const text = steer === 'move' ? `${cast} · walking` : steer === 'look' ? `${cast} · looking` : cast;
+    const text = steer === 'grab' ? `${cast} · steering` : cast;
     if (this.label.textContent !== text) this.label.textContent = text;
     this.label.style.color = frame ? colour : '';
   }

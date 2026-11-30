@@ -139,7 +139,17 @@ async function main(): Promise<void> {
   const menu = $('menu'), hudEl = $('hud'), camWrap = $('cam-wrap'), status = $('menu-status');
   let playing = false;
   let handMode = false;
-  let showCam = true;
+  // Camera inset size: H cycles small, medium, large, hidden (remembered).
+  const CAM_SIZES = ['s', 'm', 'l', 'off'] as const;
+  type CamSize = typeof CAM_SIZES[number];
+  let camSize: CamSize = 'm';
+  try { const v = localStorage.getItem('wizard.camSize'); if ((CAM_SIZES as readonly string[]).includes(v ?? '')) camSize = v as CamSize; } catch { /* storage blocked */ }
+  let showCam = camSize !== 'off';
+  const applyCamSize = (): void => {
+    camWrap.classList.toggle('size-m', camSize === 'm');
+    camWrap.classList.toggle('size-l', camSize === 'l');
+  };
+  applyCamSize();
   camWrap.classList.add('off');
   const begin = async (withHand: boolean): Promise<void> => {
     sfx.unlock();
@@ -285,7 +295,14 @@ async function main(): Promise<void> {
       if (input.wasPressed('KeyR')) { ground.reset(); props.resetAll(); chunks.rebuild(); }
       if (input.wasPressed('KeyM')) sfx.toggleMute();
       if (input.wasPressed('KeyJ')) { tracker.swapHand(); pendingGestures.length = 0; showHand(); hud.banner(`${tracker.castingHand} hand`); }
-      if (input.wasPressed('KeyH')) { showCam = !showCam; camWrap.classList.toggle('off', !showCam || !handMode); }
+      if (input.wasPressed('KeyH')) {
+        camSize = CAM_SIZES[(CAM_SIZES.indexOf(camSize) + 1) % CAM_SIZES.length]!;
+        try { localStorage.setItem('wizard.camSize', camSize); } catch { /* ignore */ }
+        if (camSize !== 'off') applyCamSize();
+        showCam = camSize !== 'off';
+        camWrap.classList.toggle('off', !showCam || !handMode);
+        hud.banner(`camera ${({ s: 'small', m: 'medium', l: 'large', off: 'hidden' } as const)[camSize]}`);
+      }
       const keyed: [string, SpellKind][] = [['Digit1', 'cleave'], ['Digit2', 'fireball'], ['Digit3', 'push'], ['Digit4', 'meteor'], ['KeyE', 'push'], ['KeyQ', 'meteor']];
       for (const [code, k] of keyed) if (input.wasPressed(code)) cast(k, { x: Math.random() < 0.5 ? 1 : -1, y: (Math.random() - 0.5) * 0.8 }, 0.5);
       for (const c of input.takeClicks()) {
@@ -296,7 +313,22 @@ async function main(): Promise<void> {
       }
     } else input.takeClicks();
     // Gesture dirs are already scaled by the webcam aspect; undo that here so cutThrough's viewport conversion yields the tracked swipe direction.
-    for (const g of pendingGestures.splice(0)) if (playing) cast(g.spell, { x: g.dir.x / gestures.aspect * camera.aspect, y: g.dir.y }, g.power, handToNdc(g.at));
+    for (const g of pendingGestures.splice(0)) {
+      if (!playing) continue;
+      if (g.to) {
+        // A drawn cut: the plane goes exactly through both ends of the line on screen.
+        const a = handToNdc(g.at), b = handToNdc(g.to);
+        cast(g.spell, { x: (b.x - a.x) * camera.aspect, y: -(b.y - a.y) }, g.power, a);
+      } else cast(g.spell, { x: g.dir.x / gestures.aspect * camera.aspect, y: g.dir.y }, g.power, handToNdc(g.at));
+    }
+    // The cut being drawn, and the movement joystick.
+    const drawing = playing ? gestures.state.draw : null;
+    if (drawing) {
+      const px = (p: { x: number; y: number }): { x: number; y: number } => { const n = handToNdc(p); return { x: (n.x + 1) / 2 * innerWidth, y: (1 - n.y) / 2 * innerHeight }; };
+      hud.drawCut(px(drawing.from), px(drawing.to));
+    } else hud.drawCut(null);
+    steer.aspect = gestures.aspect;
+    hud.stick(handMode && playing && steer.mode === 'grab', steer.stick.x, steer.stick.y);
 
     player.update(gdt, playing ? input : null, playing && input.locked);
     physics.step(gdt, () => {});

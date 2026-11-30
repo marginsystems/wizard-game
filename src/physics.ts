@@ -25,7 +25,7 @@ export class Physics {
   async init(): Promise<void> {
     await RAPIER.init();
     this.world = new RAPIER.World({ x: 0, y: -16, z: 0 });
-    this.world.integrationParameters.numSolverIterations = 4;
+    this.world.integrationParameters.numSolverIterations = 6;
   }
 
   addStaticTrimesh(vertices: Float32Array, indices: Uint32Array): void {

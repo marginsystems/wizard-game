@@ -17,11 +17,13 @@
       <div id="hints">
         <span><b>V</b> view</span>
         <span><b>R</b> reset</span>
-        <span><b>H</b> camera</span>
+        <span><b>H</b> camera size</span>
         <span><b>J</b> switch hand</span>
         <span><b>M</b> sound</span>
         <span><b>Esc</b> menu</span>
       </div>
+      <svg id="cut-draw" aria-hidden="true"><path class="glow" /><path class="core" /><circle class="a" r="4" /><circle class="b" r="6" /></svg>
+      <div id="stick" aria-hidden="true"><i class="knob"></i></div>
       <div id="cam-wrap">
         <canvas id="cam"></canvas>
         <div id="cam-label">No hand</div>
@@ -47,12 +49,11 @@
         </div>
         <div id="menu-status"></div>
         <div class="howto">
-          <div><b>Cleave</b><span>Swipe an open hand fast</span><kbd>1</kbd></div>
+          <div><b>Cleave</b><span>Pinch, drag a line, let go</span><kbd>1</kbd></div>
           <div><b>Fireball</b><span>Point a finger and flick it</span><kbd>2</kbd></div>
           <div><b>Force Push</b><span>Push an open palm at the camera</span><kbd>3</kbd></div>
           <div><b>Meteor</b><span>Make a fist and slam it down</span><kbd>4</kbd></div>
-          <div><b>Walk</b><span>Other hand: point where to go</span><kbd>W</kbd></div>
-          <div><b>Look</b><span>Other hand: fist, then move it</span><kbd>Mouse</kbd></div>
+          <div><b>Move</b><span>Other hand: pinch and drag like a joystick (up walks, sideways turns)</span><kbd>W</kbd></div>
         </div>
         <p class="keys">WASD move · Shift run · Space jump · Mouse look · Click cleave · Right-click fireball</p>
       </div>

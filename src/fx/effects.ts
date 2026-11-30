@@ -71,10 +71,11 @@ export class Effects {
   /** 0..1, squared for the actual shake so small hits stay subtle. */
   shake(amount: number): void { this.trauma = Math.min(1.2, this.trauma + amount); }
 
-  freeze(seconds: number): void { this.hitstop = Math.max(this.hitstop, seconds); }
+  freeze(seconds: number): void { this.hitstop = Math.max(this.hitstop, seconds * 0.6); }
 
   /** Game time scale: near zero during hitstop, eased back out. */
-  timeScale(): number { return this.hitstop > 0 ? 0.04 : 1; }
+  // A brief slow-down on big hits, not a freeze: a full stop reads as canned animation.
+  timeScale(): number { return this.hitstop > 0 ? 0.3 : 1; }
 
   punch(zoom: number, aberration: number, flash = 0, fov = 0): void {
     this.zoom = Math.max(this.zoom, zoom);

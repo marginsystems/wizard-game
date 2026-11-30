@@ -1,10 +1,11 @@
 import * as THREE from 'three';
-import { type NatureKit, NatureInstancer, natureBox } from './nature.ts';
+import { type NatureKit, NatureInstancer, natureBox, natureParts } from './nature.ts';
 import { dressVerges } from './wildflowers.ts';
 import { clearGrass, heightAt, pathDistance, STREAM_HALF_WIDTH, streamInfo, type Terrain } from './terrain.ts';
 import type { Town } from './town.ts';
 import type { Physics } from '../physics.ts';
 import { mulberry32, smoothstep, valueNoise } from '../util.ts';
+import { mergeByMaterial } from '../slice.ts';
 
 /**
  * Places the Quaternius nature kit around the valley: big round hero trees framing
@@ -35,6 +36,23 @@ const PLANTS = ['Fern_1', 'Plant_1_Big', 'Plant_7_Big'];
 const SPAWN_X = 0, SPAWN_Z = 36;
 const HAMLET_X = -10, HAMLET_Z = -16;
 
+/** Trees and rocks this close to where the player fights become breakable chunks; the rest stay instanced. */
+const BREAKABLE_TREES = 32;
+const BREAKABLE_TREE_REACH = 70;
+/** Extra breakable trees planted in small copses around the meadow and the hamlet. */
+const COPSE_TREES = 9;
+const BREAKABLE_ROCK_REACH = 60;
+/** Every breakable leaf canopy shares one tint (instanced trees vary theirs per instance). */
+const BREAKABLE_LEAF_TINT = lin(0.94, 1.02, 0.94);
+
+/** How far a spot is from the play area: the hamlet and the meadow between it and the spawn rise. */
+function playDistance(x: number, z: number): number {
+  const ax = SPAWN_X, az = SPAWN_Z, bx = HAMLET_X, bz = HAMLET_Z;
+  const dx = bx - ax, dz = bz - az;
+  const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz)));
+  return Math.min(Math.hypot(x - HAMLET_X, z - HAMLET_Z), Math.hypot(ax + dx * t - x, az + dz * t - z) + 8);
+}
+
 /** Keeps the line of sight from the spawn point down to the hamlet open. */
 function inViewCorridor(x: number, z: number): boolean {
   // Segment from the spawn to the hamlet, 9 m either side.
@@ -59,15 +77,14 @@ export function scatterNature(kit: NatureKit, terrain: Terrain, physics: Physics
   const trees: { x: number; z: number; r: number }[] = [];
   const tooCloseToTree = (x: number, z: number, r: number): boolean => trees.some((t) => Math.hypot(t.x - x, t.z - z) < t.r + r);
 
-  const tree = (kind: string, x: number, z: number, s: number, collide: boolean): void => {
+  const planted: { kind: string; x: number; y: number; z: number; ry: number; s: number; tint: THREE.Color; collide: boolean }[] = [];
+  const tree = (kind: string, x: number, z: number, s: number, collide: boolean, rng = rand): void => {
     const y = heightAt(x, z) - 0.15;
-    // Only trees near the play area can fall inside the shadow frustum.
-    inst.place(kind, x, y, z, rand() * Math.PI * 2, s, leafTint(), collide);
+    // Placed once every tree is known, so the ones nearest the play area can be made breakable.
+    const ry = rng() * Math.PI * 2;
+    planted.push({ kind, x, y, z, ry, s, tint: rng === rand ? leafTint() : BREAKABLE_LEAF_TINT, collide });
     trees.push({ x, z, r: 1.8 * s });
-    if (collide) {
-      physics.addStaticCylinder(x, y + 3, z, 3, 0.32 * s);
-      town.footprints.push({ cx: x, cz: z, hw: 0.9 * s, hd: 0.9 * s });
-    }
+    if (collide) town.footprints.push({ cx: x, cz: z, hw: 0.9 * s, hd: 0.9 * s });
   };
 
   // Hero trees: big round broadleaves that frame the view from the spawn rise.
@@ -94,6 +111,48 @@ export function scatterNature(kit: NatureKit, terrain: Terrain, physics: Physics
     const hill = heightAt(x, z);
     const pine = rand() < 0.15 + smoothstep(8, 28, hill) * 0.55;
     tree(pine ? pick(PINES) : pick(BROADLEAF), x, z, pine ? s * 1.15 : s, r < 110);
+  }
+
+  // A few small copses in the meadow, so there are trees to fell where the fighting happens.
+  // Own random stream, so the rest of the layout does not shift.
+  {
+    const crand = mulberry32(57);
+    let planted2 = 0;
+    for (let tries = 0; tries < 2000 && planted2 < COPSE_TREES; tries++) {
+      const x = HAMLET_X + (crand() - 0.5) * 110, z = HAMLET_Z + 20 + (crand() - 0.5) * 110;
+      const r = Math.hypot(x - HAMLET_X, z - HAMLET_Z);
+      if (r < 24 || playDistance(x, z) > 40) continue;
+      // Keep clear of the training yard and the scarecrows on the right-hand meadow.
+      if (x > 8 && x < 38 && z > -2 && z < 36) continue;
+      if (inViewCorridor(x, z) || Math.hypot(x - SPAWN_X, z - SPAWN_Z) < 16) continue;
+      if (pathDistance(x, z) < 5 || streamInfo(x, z).d < STREAM_HALF_WIDTH + 4) continue;
+      if (town.blocked(x, z, 3)) continue;
+      const s = 1.6 + crand() * 0.6;
+      if (tooCloseToTree(x, z, 1.6 * s + 1.5)) continue;
+      tree(BROADLEAF[Math.floor(crand() * BROADLEAF.length)]!, x, z, s, true, crand);
+      planted2++;
+    }
+  }
+
+  // The trees nearest the hamlet and the meadow below the spawn become breakable chunks
+  // (Chunks brings a hull collider for each); everything else stays instanced.
+  const breakable = new Set(planted
+    .filter((t) => t.collide && playDistance(t.x, t.z) < BREAKABLE_TREE_REACH)
+    .sort((a, b) => playDistance(a.x, a.z) - playDistance(b.x, b.z))
+    .slice(0, BREAKABLE_TREES));
+  for (const t of planted) {
+    if (breakable.has(t)) {
+      town.buildings.push({
+        name: `${t.kind} ${t.x.toFixed(0)},${t.z.toFixed(0)}`,
+        parts: mergeByMaterial(natureParts(kit, t.kind, t.x, t.y, t.z, t.ry, t.s, BREAKABLE_LEAF_TINT)),
+        stuff: 'wood',
+        colour: new THREE.Color(0.46, 0.4, 0.24),
+      });
+      continue;
+    }
+    // Only trees near the play area can fall inside the shadow frustum.
+    inst.place(t.kind, t.x, t.y, t.z, t.ry, t.s, t.tint, t.collide);
+    if (t.collide) physics.addStaticCylinder(t.x, t.y + 3, t.z, 3, 0.32 * t.s);
   }
 
   // Bushes, ferns and mushrooms around the trees and buildings.
@@ -134,10 +193,12 @@ export function scatterNature(kit: NatureKit, terrain: Terrain, physics: Physics
     if (r < 18 || pathDistance(x, z) < 3 || streamInfo(x, z).d < STREAM_HALF_WIDTH + 1 || town.blocked(x, z, 2) || inViewCorridor(x, z)) continue;
     const kind = pick(ROCKS), s = 0.5 + rand() * (r > 70 ? 1.6 : 0.8);
     const y = heightAt(x, z) - 0.25 * s, ry = rand() * 6.28;
-    inst.place(kind, x, y, z, ry, s);
+    const breakRock = playDistance(x, z) < BREAKABLE_ROCK_REACH;
+    if (breakRock) town.buildings.push({ name: `${kind} ${x.toFixed(0)},${z.toFixed(0)}`, parts: natureParts(kit, kind, x, y, z, ry, s), stuff: 'stone', colour: new THREE.Color(0.52, 0.5, 0.47) });
+    else inst.place(kind, x, y, z, ry, s);
     if (r < 110) {
       const b = natureBox(kit, kind), size = b.getSize(new THREE.Vector3()).multiplyScalar(s), c = b.getCenter(new THREE.Vector3()).multiplyScalar(s);
-      physics.addStaticBox(x, y + c.y, z, size.x * 0.4, size.y * 0.45, size.z * 0.4, ry);
+      if (!breakRock) physics.addStaticBox(x, y + c.y, z, size.x * 0.4, size.y * 0.45, size.z * 0.4, ry);
       town.footprints.push({ cx: x, cz: z, hw: size.x * 0.5, hd: size.z * 0.5 });
       clearGrass(terrain, x, z, size.x * 0.3, size.z * 0.3, ry);
     }

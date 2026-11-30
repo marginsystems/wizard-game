@@ -381,9 +381,11 @@ function capGeometries(segs: Segments, plane: THREE.Plane): [THREE.BufferGeometr
 export function splitParts(parts: Part[], plane: THREE.Plane, cap: THREE.Material | null = restingCut): [Part[], Part[]] {
   const a: Part[] = [], b: Part[] = [];
   const segs: Segments = [];
+  const open: Segments = [];
   for (const p of parts) {
     // Every solid's boundary edges on the plane (including earlier caps) make up the new cross-section.
-    const [ga, gb] = clipGeometry(p.geometry, plane, segs);
+    // Open leaf cards (material.userData.card) are cut without adding to it.
+    const [ga, gb] = clipGeometry(p.geometry, plane, isCard(p.material) ? open : segs);
     if (ga) a.push({ geometry: ga, material: p.material });
     if (gb) b.push({ geometry: gb, material: p.material });
   }
@@ -454,8 +456,21 @@ const HULL_DIRS: THREE.Vector3[] = (() => {
   return dirs;
 })();
 
-/** Points for a convex hull collider: the extreme vertex in 26 directions plus an even sample. */
-export function hullPoints(parts: Part[], max = 64): Float32Array {
+/** Thin double-sided cards (tree leaves): cut without caps and left out of colliders. */
+export function isCard(m: THREE.Material): boolean {
+  return m.userData['card'] === true;
+}
+
+/**
+ * Points for a convex hull collider: the extreme vertex in 26 directions plus an
+ * even sample. Leaf cards are left out when there is anything solid, so a tree
+ * collides with its trunk and branches rather than a cone around its crown.
+ */
+export function hullPoints(all: Part[], max = 64): Float32Array {
+  const solid = all.filter((p) => !isCard(p.material));
+  // A leafy piece holding only a twig collides with its leaves too, so it does not sink into the ground.
+  const parts = solid.length < all.length && solid.length && vertexCount(solid) >= 12
+    && boundsOf(solid).getSize(new THREE.Vector3()).length() > 0.4 * boundsOf(all).getSize(new THREE.Vector3()).length() ? solid : all;
   const best = HULL_DIRS.map(() => ({ d: -Infinity, x: 0, y: 0, z: 0 }));
   const pts: number[] = [];
   const total = vertexCount(parts);

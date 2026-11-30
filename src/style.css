@@ -125,15 +125,58 @@ html, body {
   left: 18px;
   bottom: 18px;
   width: 256px;
-  height: 192px;
+  aspect-ratio: 4 / 3;
   border-radius: 10px;
   overflow: hidden;
   background: var(--glass);
   transform-origin: bottom left;
-  transition: opacity var(--spring-dur) var(--spring-soft), transform var(--spring-dur) var(--spring);
+  transition: opacity var(--spring-dur) var(--spring-soft), transform var(--spring-dur) var(--spring), width var(--spring-dur) var(--spring);
 }
+#cam-wrap.size-m { width: min(34vw, 520px); }
+#cam-wrap.size-l { width: min(50vw, 800px); }
 #cam-wrap.off { opacity: 0; transform: scale(0.85); }
 #cam { width: 100%; height: 100%; display: block; }
+#cut-draw {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 280ms var(--spring-soft);
+}
+#cut-draw.on { opacity: 1; }
+#cut-draw path { fill: none; stroke-linecap: round; }
+#cut-draw .glow { stroke: rgba(255, 214, 140, 0.75); stroke-width: 16; filter: blur(6px); }
+#cut-draw .core { stroke: #fff6e0; stroke-width: 4; }
+#cut-draw circle { fill: #fff4d6; }
+#stick {
+  position: absolute;
+  right: 28px;
+  bottom: 28px;
+  width: 112px;
+  height: 112px;
+  border-radius: 50%;
+  background: rgba(8, 6, 16, 0.3);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  opacity: 0;
+  transform: scale(0.85);
+  transition: opacity 280ms var(--spring-soft), transform var(--spring-dur) var(--spring);
+  pointer-events: none;
+}
+#stick.on { opacity: 1; transform: scale(1); }
+#stick .knob {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 40px;
+  height: 40px;
+  margin: -20px 0 0 -20px;
+  border-radius: 50%;
+  background: rgba(157, 255, 176, 0.78);
+  transform: translate(var(--kx, 0px), var(--ky, 0px));
+}
 #cam-label {
   position: absolute;
   left: 8px;
@@ -276,7 +319,7 @@ kbd {
 #loading .bar i { display: block; height: 100%; width: 0%; background: linear-gradient(90deg, #b693ff, #8fd8ff); transition: width 400ms var(--spring-soft); }
 
 @media (max-width: 640px) {
-  #cam-wrap { width: 160px; height: 120px; }
+  #cam-wrap, #cam-wrap.size-m, #cam-wrap.size-l { width: 160px; }
   .spell { width: 52px; height: 52px; }
   #hints { display: none; }
   #cast-name { font-size: 30px; }

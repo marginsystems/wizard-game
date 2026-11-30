@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { meshParts, type Part } from '../slice.ts';
 
 /**
  * Trees, bushes, flowers and rocks from Quaternius' Stylized Nature MegaKit (CC0,
@@ -45,6 +46,8 @@ function foliageMaterial(src: THREE.MeshStandardMaterial, tint: THREE.Color, swa
     side: THREE.DoubleSide,
   });
   m.emissive = tint.clone().multiplyScalar(0.014);
+  // Leaf cards are open surfaces: cuts leave no caps on them and they get no collider (see slice.ts).
+  m.userData['card'] = true;
   if (m.map) m.map.colorSpace = THREE.SRGBColorSpace;
   m.onBeforeCompile = (sh) => {
     sh.uniforms['uNatureTime'] = natureTime;
@@ -121,6 +124,42 @@ export function natureBox(kit: NatureKit, name: string): THREE.Box3 {
     boxCache.set(name, b);
   }
   return b;
+}
+
+const tinted = new Map<string, THREE.Material>();
+/** One shared copy of a nature material multiplied by a tint (what instance colours do for instanced trees). */
+function tintedMaterial(m: THREE.Material, tint: THREE.Color): THREE.Material {
+  const key = `${m.uuid}|${tint.getHexString()}`;
+  let t = tinted.get(key);
+  if (!t) {
+    t = m.clone();
+    if ('color' in t && t.color instanceof THREE.Color) t.color.multiply(tint);
+    // Keep the foliage shader patch the source material carries.
+    t.onBeforeCompile = m.onBeforeCompile;
+    t.customProgramCacheKey = m.customProgramCacheKey;
+    tinted.set(key, t);
+  }
+  return t;
+}
+
+/**
+ * A nature model as plain world-space parts (one mesh per tree or rock that can be
+ * cut exactly), instead of instances. Vertex colours are dropped where the
+ * material does not read them (the leaves).
+ */
+export function natureParts(kit: NatureKit, name: string, x: number, y: number, z: number, ry: number, scale: number, tint?: THREE.Color): Part[] {
+  const model = kit.get(name);
+  if (!model) throw new Error(`Nature model ${name} is missing`);
+  const root = new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), ry), new THREE.Vector3(scale, scale, scale));
+  const parts: Part[] = [];
+  model.traverse((o) => {
+    if (!(o instanceof THREE.Mesh)) return;
+    for (const p of meshParts(o, new THREE.Matrix4().multiplyMatrices(root, o.matrixWorld))) {
+      if (!p.material.vertexColors) p.geometry.deleteAttribute('color');
+      parts.push({ geometry: p.geometry, material: tint ? tintedMaterial(p.material, tint) : p.material });
+    }
+  });
+  return parts;
 }
 
 interface Batch { geometry: THREE.BufferGeometry; material: THREE.Material; matrices: THREE.Matrix4[]; colours: THREE.Color[]; shadow: boolean }

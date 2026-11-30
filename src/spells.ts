@@ -185,7 +185,7 @@ export class Spells {
           if (Math.abs(p.clone().sub(mesh.position).dot(swipe)) > reach * 1.6 + ch.radius) continue;
           done.add(ch.id);
           // Pieces fall sideways across the view rather than away from it.
-          const pieces = this.chunks.cut(ch, plane, swipe.clone().multiplyScalar(4 * power).add(new THREE.Vector3(0, 1, 0)), 1.6 * power, swipe);
+          const pieces = this.chunks.cut(ch, plane, swipe.clone().multiplyScalar(1.3 * power).add(new THREE.Vector3(0, 0.2, 0)), 0.6 * power, swipe);
           if (!pieces) continue;
           cutsThisFrame++;
           for (const n of pieces) done.add(n.id);
@@ -356,7 +356,7 @@ export class Spells {
     this.fx.freeze(0.07);
     this.fx.punch(0.5, 0.9, 0.06, 0.22);
     this.sfx.boom(0.9 * strength, at);
-    this.breakChunks(at, radius * 1.3, new THREE.Vector3(2.3, 2.3, 2.3).multiplyScalar(radius / 6.5), 13 * strength, 2);
+    this.breakChunks(at, radius * 1.3, new THREE.Vector3(2.3, 2.3, 2.3).multiplyScalar(radius / 6.5), 9 * strength, 2);
     for (const b of this.props.bodiesNear(at, radius * 1.6)) {
       if (b.kind === 'chunk') continue;
       const c = this.props.centreOf(b);
@@ -406,7 +406,7 @@ export class Spells {
         const at = origin.clone().addScaledVector(fwd, hitWall.timeOfImpact + 0.6);
         const delay = hitWall.timeOfImpact / 42;
         setTimeout(() => {
-          this.chunks.carve(ch, at, new THREE.Vector3(1.5, 1.7, 1.5).multiplyScalar(power), Math.atan2(fwd.x, fwd.z), fwd.clone().multiplyScalar(16 * power).add(new THREE.Vector3(0, 3, 0)), 9 * power, 7);
+          this.chunks.carve(ch, at, new THREE.Vector3(1.5, 1.7, 1.5).multiplyScalar(power), Math.atan2(fwd.x, fwd.z), fwd.clone().multiplyScalar(11 * power).add(new THREE.Vector3(0, 1.5, 0)), 6 * power, 7);
           this.fx.shake(0.35);
           this.fx.freeze(0.05);
         }, delay * 1000);
@@ -521,7 +521,7 @@ export class Spells {
       this.chunks.spawn(parts, frame, { stuff: 'stone', colour: new THREE.Color(0.35, 0.3, 0.28), owner: 'prop', vel, angvel: randomInSphere(new THREE.Vector3(), 8), life: 9 + Math.random() * 4 });
     }
     // Buildings in reach lose a huge bite.
-    this.breakChunks(at, radius * 1.7, new THREE.Vector3(radius * 0.65, radius * 0.85, radius * 0.65), 22, 3);
+    this.breakChunks(at, radius * 1.7, new THREE.Vector3(radius * 0.65, radius * 0.85, radius * 0.65), 15, 3);
     // Direct blast.
     for (const b of this.props.bodiesNear(at, radius * 2.2)) {
       if (b.kind === 'chunk') continue;

@@ -6,6 +6,51 @@ import { FilesetResolver, HandLandmarker, type NormalizedLandmark, type Landmark
  * they match what the player sees (a selfie view).
  */
 
+/** Keep following the same hand by position for this long after it was seen. */
+const CONTINUITY_MS = 300;
+/** How far (image units) a hand can jump between frames and still be the same hand. */
+const CONTINUITY_DIST = 0.35;
+/** Bridge tracking gaps up to this long (fast moves blur the hand out). */
+const DROPOUT_MS = 160;
+
+/**
+ * One Euro filter over image landmarks (mirrored as it goes): strong
+ * smoothing when the hand is still (no jitter), almost none when it moves
+ * fast (no lag on a swipe).
+ */
+class LandmarkFilter {
+  private prev: Float64Array | null = null;
+  /** Previous raw (unfiltered) sample, for the derivative (One Euro). */
+  private prevRaw: Float64Array | null = null;
+  private dprev: Float64Array | null = null;
+  private t = 0;
+  constructor(private minCutoff = 1.2, private beta = 6, private dCutoff = 1) {}
+  reset(): void { this.prev = null; this.prevRaw = null; this.dprev = null; }
+  apply(lm: NormalizedLandmark[], now: number): { x: number; y: number; z: number }[] {
+    const raw = new Float64Array(lm.length * 3);
+    lm.forEach((p, i) => { raw[i * 3] = 1 - p.x; raw[i * 3 + 1] = p.y; raw[i * 3 + 2] = p.z; });
+    const alpha = (cutoff: number, dt: number): number => { const r = 2 * Math.PI * cutoff * dt; return r / (r + 1); };
+    if (!this.prev || !this.prevRaw || !this.dprev) {
+      this.prev = raw.slice(); this.dprev = new Float64Array(raw.length); this.t = now;
+    } else {
+      const dt = Math.max(1e-3, (now - this.t) / 1000);
+      this.t = now;
+      const ad = alpha(this.dCutoff, dt);
+      for (let i = 0; i < raw.length; i++) {
+        const dx = (raw[i]! - this.prevRaw[i]!) / dt;
+        const ed = this.dprev[i]! + ad * (dx - this.dprev[i]!);
+        this.dprev[i] = ed;
+        const a = alpha(this.minCutoff + this.beta * Math.abs(ed), dt);
+        this.prev[i] = this.prev[i]! + a * (raw[i]! - this.prev[i]!);
+      }
+    }
+    this.prevRaw = raw;
+    const out: { x: number; y: number; z: number }[] = [];
+    for (let i = 0; i < lm.length; i++) out.push({ x: this.prev[i * 3]!, y: this.prev[i * 3 + 1]!, z: this.prev[i * 3 + 2]! });
+    return out;
+  }
+}
+
 const MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
 
 export interface HandFrame {
@@ -38,6 +83,9 @@ export class HandTracker {
   otherHandVisible = false;
   /** The other (movement) hand, mirrored like `latest`; null when not seen. */
   other: HandFrame | null = null;
+  private otherSeen = -1e9;
+  private filter = new LandmarkFilter();
+  private otherFilter = new LandmarkFilter();
 
   constructor() {
     this.video = document.createElement('video');
@@ -64,6 +112,13 @@ export class HandTracker {
   swapHand(): void {
     this.followLabel = this.followLabel === 'Left' ? 'Right' : 'Left';
     // Drop the recognizer's history so the jump between palms cannot read as a gesture.
+    // Clearing `latest` also stops position continuity from re-picking the old hand.
+    this.latest = null;
+    // The movement hand changes identity too: its filter must not blend from the old hand.
+    this.otherFilter.reset();
+    // Drop the cached movement frame too, or poll() keeps it through the dropout window and steering reads it as fresh.
+    this.other = null;
+    this.otherSeen = -1e9;
     for (const l of this.listeners) l(null);
     try { localStorage.setItem('wizard.followLabel', this.followLabel); } catch { /* ignore */ }
   }
@@ -86,9 +141,9 @@ export class HandTracker {
         baseOptions: { modelAssetPath: MODEL_URL, delegate },
         runningMode: 'VIDEO' as const,
         numHands: 2,
-        minHandDetectionConfidence: 0.55,
-        minHandPresenceConfidence: 0.5,
-        minTrackingConfidence: 0.5,
+        minHandDetectionConfidence: 0.5,
+        minHandPresenceConfidence: 0.35,
+        minTrackingConfidence: 0.3, // low thresholds keep hold of a hand through motion blur
       });
       try {
         this.landmarker = await HandLandmarker.createFromOptions(fileset, options('GPU'));
@@ -118,33 +173,58 @@ export class HandTracker {
     this.lastVideoTime = this.video.currentTime;
     const now = performance.now();
     const res = this.landmarker.detectForVideo(this.video, now);
-    // Only ever follow the player's casting (right) hand; the other one may be holding a mic.
+    // Which hand casts: once a hand is being followed, keep following the hand
+    // nearest where it was (MediaPipe's left/right label flickers on fast,
+    // blurry moves). The label only picks the hand when tracking starts.
+    const palmOf = (lm: NormalizedLandmark[]): { x: number; y: number } => ({ x: 1 - (lm[0]!.x + lm[9]!.x) / 2, y: (lm[0]!.y + lm[9]!.y) / 2 });
     let pick = -1;
-    for (let i = 0; i < res.handedness.length; i++) {
-      if (res.handedness[i]?.[0]?.categoryName === this.followLabel) { pick = i; break; }
+    if (this.latest && now - this.lastSeen < CONTINUITY_MS && res.landmarks.length > 0) {
+      const last = { x: (this.latest.image[0]!.x + this.latest.image[9]!.x) / 2, y: (this.latest.image[0]!.y + this.latest.image[9]!.y) / 2 };
+      let best = CONTINUITY_DIST;
+      res.landmarks.forEach((lm, i) => {
+        const p = palmOf(lm as NormalizedLandmark[]);
+        const d = Math.hypot(p.x - last.x, p.y - last.y);
+        if (d < best) { best = d; pick = i; }
+      });
+      // Two hands both near: prefer the one the label agrees with.
+      if (res.landmarks.length > 1 && pick >= 0 && res.handedness[pick]?.[0]?.categoryName !== this.followLabel) {
+        const other = pick === 0 ? 1 : 0;
+        const p = palmOf(res.landmarks[other] as NormalizedLandmark[]);
+        if (res.handedness[other]?.[0]?.categoryName === this.followLabel && Math.hypot(p.x - last.x, p.y - last.y) < best * 1.5) pick = other;
+      }
+    }
+    if (pick < 0) {
+      for (let i = 0; i < res.handedness.length; i++) {
+        if (res.handedness[i]?.[0]?.categoryName === this.followLabel) { pick = i; break; }
+      }
     }
     this.otherHandVisible = res.landmarks.length > 0 && pick < 0;
-    // The movement hand: any other hand in the frame (MediaPipe sometimes gives
-    // both hands the same label, so it is simply the one we did not pick).
+    // The movement hand: any other hand in the frame.
     let otherIdx = -1;
     for (let i = 0; i < res.landmarks.length; i++) if (i !== pick) { otherIdx = i; break; }
     const oImg = otherIdx >= 0 ? res.landmarks[otherIdx] as NormalizedLandmark[] | undefined : undefined;
     const oWld = otherIdx >= 0 ? res.worldLandmarks[otherIdx] as Landmark[] | undefined : undefined;
-    this.other = oImg && oWld ? {
-      t: now,
-      image: oImg.map((p) => ({ x: 1 - p.x, y: p.y, z: p.z })),
-      world: oWld.map((p) => ({ x: -p.x, y: p.y, z: p.z })),
-    } : null;
+    if (oImg && oWld) {
+      if (!this.other || now - this.otherSeen > DROPOUT_MS) this.otherFilter.reset();
+      this.other = { t: now, image: this.otherFilter.apply(oImg, now), world: oWld.map((p) => ({ x: -p.x, y: p.y, z: p.z })) };
+      this.otherSeen = now;
+    } else if (now - this.otherSeen > DROPOUT_MS) {
+      this.other = null;
+    }
     const img = (pick >= 0 ? res.landmarks[pick] : undefined) as NormalizedLandmark[] | undefined;
     const wld = (pick >= 0 ? res.worldLandmarks[pick] : undefined) as Landmark[] | undefined;
     if (!img || !wld) {
+      // A fast move can blur the hand out for a few frames; keep the gesture
+      // going through a short dropout instead of resetting it.
+      if (this.latest && now - this.lastSeen < DROPOUT_MS) return;
       this.latest = null;
       for (const l of this.listeners) l(null);
       return;
     }
+    if (!this.latest) this.filter.reset();
     const frame: HandFrame = {
       t: now,
-      image: img.map((p) => ({ x: 1 - p.x, y: p.y, z: p.z })),
+      image: this.filter.apply(img, now),
       world: wld.map((p) => ({ x: -p.x, y: p.y, z: p.z })),
     };
     this.latest = frame;

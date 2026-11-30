@@ -15,6 +15,11 @@ export class Hud {
   private castName = document.getElementById('cast-name')!;
   private crosshair = document.getElementById('crosshair')!;
   private nameTimer = 0;
+  private cutSvg = document.getElementById('cut-draw')!;
+  private cutPaths = [...this.cutSvg.querySelectorAll('path')];
+  private cutDots = [...this.cutSvg.querySelectorAll('circle')];
+  private stickEl = document.getElementById('stick')!;
+  private knob = this.stickEl.querySelector<HTMLElement>('.knob')!;
 
   constructor() {
     const bar = document.getElementById('spellbar')!;
@@ -47,6 +52,23 @@ export class Hud {
     this.nameTimer = window.setTimeout(() => this.castName.classList.remove('show'), 650);
     this.crosshair.classList.add('pulse');
     setTimeout(() => this.crosshair.classList.remove('pulse'), 120);
+  }
+
+  /** The cut being drawn with a pinch, in screen pixels (null hides it with a fade). */
+  drawCut(a: { x: number; y: number } | null, b?: { x: number; y: number }): void {
+    if (!a || !b) { this.cutSvg.classList.remove('on'); return; }
+    const d = `M${a.x.toFixed(1)} ${a.y.toFixed(1)} L${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
+    for (const p of this.cutPaths) p.setAttribute('d', d);
+    this.cutDots[0]!.setAttribute('cx', a.x.toFixed(1)); this.cutDots[0]!.setAttribute('cy', a.y.toFixed(1));
+    this.cutDots[1]!.setAttribute('cx', b.x.toFixed(1)); this.cutDots[1]!.setAttribute('cy', b.y.toFixed(1));
+    this.cutSvg.classList.add('on');
+  }
+
+  /** The movement joystick: shown while the other hand pinches; x, y in -1..1. */
+  stick(on: boolean, x = 0, y = 0): void {
+    this.stickEl.classList.toggle('on', on);
+    this.knob.style.setProperty('--kx', `${(x * 36).toFixed(1)}px`);
+    this.knob.style.setProperty('--ky', `${(y * 36).toFixed(1)}px`);
   }
 
   /** Flash a short message where spell names appear. */
