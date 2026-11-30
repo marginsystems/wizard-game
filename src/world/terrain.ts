@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { fbm, smoothstep, valueNoise } from '../util.ts';
+import { craterDelta } from './crater-field.ts';
 
 export const TERRAIN_SIZE = 420;
 export const TERRAIN_SEGMENTS = 280;
@@ -39,7 +40,7 @@ export function heightAt(x: number, z: number): number {
   const gentle = fbm(x / 70, z / 70, 3) * 1.6 + fbm(x / 22 + 11, z / 22 - 4, 2) * 0.35;
   const hills = outside * (fbm(x / 85 + 7, z / 85 - 3, 4) * 16 + 9);
   const rim = smoothstep(135, 190, r) * (26 + fbm(x / 50, z / 50, 3) * 18);
-  return gentle * (0.25 + 0.75 * outside) + hills + rim;
+  return gentle * (0.25 + 0.75 * outside) + hills + rim + craterDelta(x, z);
 }
 
 /** 0 where grass should not grow (paths, plaza), 1 in open meadow. */
@@ -78,7 +79,7 @@ export interface Terrain {
   heightTexture: THREE.DataTexture;
 }
 
-function syncTexture(field: Float32Array, tex: THREE.DataTexture): void {
+export function syncTexture(field: Float32Array, tex: THREE.DataTexture): void {
   const out = tex.image.data as Uint16Array;
   for (let i = 0; i < field.length; i++) out[i] = THREE.DataUtils.toHalfFloat(field[i]!);
   tex.needsUpdate = true;

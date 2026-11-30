@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { Physics, RAPIER } from './physics.ts';
 import { buildTerrain, commitGrass } from './world/terrain.ts';
+import { Ground } from './world/ground.ts';
 import { setupSky } from './world/sky.ts';
 import { loadKits, loadTrimAtlas } from './world/kit.ts';
 import { buildTown } from './world/town.ts';
@@ -8,6 +9,8 @@ import { createFieldUniforms, createMeadow } from './world/grass.ts';
 import { createPost } from './fx/post.ts';
 import { Effects, randomInSphere } from './fx/effects.ts';
 import { Destructibles, placeDestructibles } from './destructibles.ts';
+import { Chunks } from './chunks.ts';
+import { coolCuts } from './slice.ts';
 import { Player } from './player.ts';
 import { Input } from './input.ts';
 import { Spells } from './spells.ts';
@@ -46,7 +49,7 @@ async function main(): Promise<void> {
 
   const terrain = buildTerrain();
   scene.add(terrain.mesh);
-  physics.addStaticTrimesh(terrain.vertices, terrain.indices);
+  const ground = new Ground(physics, terrain);
   const lighting = setupSky(scene, renderer);
   progress(0.2);
 
@@ -75,7 +78,15 @@ async function main(): Promise<void> {
   const post = createPost(renderer, scene, camera);
   const fx = new Effects(scene, post, field);
   const sfx = new Sfx();
-  const props = new Destructibles(kit, physics, fx, sfx);
+  const chunks = new Chunks(physics, fx, sfx);
+  chunks.addBuildings(town.buildings);
+  scene.add(chunks.group);
+  const props = new Destructibles(kit, physics, fx, sfx, chunks);
+  {
+    const mats = new Set<THREE.Material>();
+    for (const o of kit.values()) o.traverse((m) => { if (m instanceof THREE.Mesh) for (const x of [m.material].flat()) mats.add(x); });
+    chunks.prewarm(renderer, camera, [...mats]);
+  }
   placeDestructibles(props, town.blocked);
   scene.add(props.group);
 
@@ -84,7 +95,8 @@ async function main(): Promise<void> {
   scene.add(player.root);
   progress(0.95);
 
-  const spells = new Spells(scene, physics, props, fx, sfx, kit, () => player.collider);
+  const spells = new Spells(scene, physics, props, chunks, fx, sfx, kit, () => player.collider);
+  spells.onCrater = (x, z, r, depth) => ground.addCrater(x, z, r, depth);
   const hud = new Hud();
   const input = new Input(canvas);
   const tracker = new HandTracker();
@@ -157,7 +169,26 @@ async function main(): Promise<void> {
     return out.copy(camera.position).addScaledVector(dir, hit ? hit.timeOfImpact : 70);
   };
   let now = 0;
-  const cast = (spell: SpellKind, screenDir: { x: number; y: number }, power: number): void => {
+  /** Hand image coords (mirrored, 0..1) to screen NDC, matching where the spectral hand is drawn. */
+  const handToNdc = (p: { x: number; y: number }): { x: number; y: number } => {
+    const hy = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * 0.72;
+    return { x: (p.x - 0.5) * 2 * 0.9, y: -(p.y - 0.5) * 2 * 0.9 - 0.04 / hy };
+  };
+
+  /** The plane through the eye whose image is the swipe's line on screen. */
+  const cutThrough = (at: { x: number; y: number }, screenDir: { x: number; y: number }): { plane: THREE.Plane; ray: THREE.Vector3; along: THREE.Vector3 } => {
+    let dx = screenDir.x / camera.aspect, dy = -screenDir.y;
+    const l = Math.hypot(dx, dy);
+    if (l < 1e-3) { dx = 1; dy = 0; } else { dx /= l; dy /= l; }
+    const rayAt = (x: number, y: number): THREE.Vector3 => new THREE.Vector3(x, y, 0.5).unproject(camera).sub(camera.position).normalize();
+    const ray = rayAt(at.x, at.y);
+    const next = rayAt(at.x + dx * 0.1, at.y + dy * 0.1);
+    const normal = new THREE.Vector3().crossVectors(ray, next).normalize();
+    const along = next.clone().addScaledVector(ray, -next.dot(ray)).normalize();
+    return { plane: new THREE.Plane().setFromNormalAndCoplanarPoint(normal, camera.position), ray, along };
+  };
+
+  const cast = (spell: SpellKind, screenDir: { x: number; y: number }, power: number, at: { x: number; y: number } = { x: 0, y: 0 }): void => {
     if (!hud.ready(spell, now)) return;
     const aim = camera.getWorldDirection(new THREE.Vector3());
     const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0).normalize();
@@ -167,7 +198,7 @@ async function main(): Promise<void> {
     else if (player.firstPerson) origin = camera.position.clone().addScaledVector(right, 0.25).addScaledVector(up, -0.2).addScaledVector(aim, 0.6);
     else origin = player.staffTipWorld();
     player.cast(spell);
-    spells.cast({ spell, origin, aim, target: aimTarget(new THREE.Vector3()), camRight: right, camUp: up, screenDir, power });
+    spells.cast({ spell, origin, aim, target: aimTarget(new THREE.Vector3()), camRight: right, camUp: up, screenDir, power, eye: camera.position.clone(), cut: cutThrough(at, screenDir) });
     hud.cast(spell, now);
   };
 
@@ -176,7 +207,8 @@ async function main(): Promise<void> {
     cast: (k: SpellKind) => cast(k, { x: 1, y: 0.2 }, 0.5),
     gesture: (k: SpellKind) => playGesture(k, (f) => tracker.inject(f)),
     toggleView: () => player.toggleView(),
-    player, camera, props, gestures, renderer, scene, post, fx,
+    player, camera, props, chunks, spells, ground, gestures, renderer, scene, post, fx,
+    slash: (x: number, y: number, dx: number, dy: number) => cast('cleave', { x: dx, y: dy }, 0.6, { x, y }),
     look: (yaw: number, pitch: number) => { player.yaw = yaw; player.pitch = pitch; },
     teleport: (x: number, z: number) => { player.position.set(x, player.position.y + 2, z); },
     start: (hand: boolean) => begin(hand),
@@ -200,8 +232,9 @@ async function main(): Promise<void> {
     tracker.poll();
     if (playing) {
       if (input.wasPressed('KeyV')) player.toggleView();
-      if (input.wasPressed('KeyR')) props.resetAll();
+      if (input.wasPressed('KeyR')) { ground.reset(); props.resetAll(); chunks.rebuild(); }
       if (input.wasPressed('KeyM')) sfx.toggleMute();
+      if (input.wasPressed('KeyJ')) tracker.swapHand();
       if (input.wasPressed('KeyH')) { showCam = !showCam; camWrap.classList.toggle('off', !showCam || !handMode); }
       const keyed: [string, SpellKind][] = [['Digit1', 'cleave'], ['Digit2', 'fireball'], ['Digit3', 'push'], ['Digit4', 'meteor'], ['KeyE', 'push'], ['KeyQ', 'meteor']];
       for (const [code, k] of keyed) if (input.wasPressed(code)) cast(k, { x: Math.random() < 0.5 ? 1 : -1, y: (Math.random() - 0.5) * 0.8 }, 0.5);
@@ -212,11 +245,13 @@ async function main(): Promise<void> {
         } else if (c.button === 2) cast('fireball', { x: 0, y: -1 }, 0.5);
       }
     } else input.takeClicks();
-    for (const g of pendingGestures.splice(0)) if (playing) cast(g.spell, g.dir, g.power);
+    for (const g of pendingGestures.splice(0)) if (playing) cast(g.spell, g.dir, g.power, handToNdc(g.at));
 
     player.update(gdt, playing ? input : null, playing && input.locked);
     physics.step(gdt, () => {});
     props.update(gdt);
+    chunks.update(gdt);
+    coolCuts(gdt);
     spells.update(gdt);
     fx.update(dt, gdt, camera);
     player.updateCamera(camera, dt, fx.shakeOffset, fx.shakeRot, fx.fov());
@@ -234,6 +269,7 @@ async function main(): Promise<void> {
       const tip = magicHand.tipWorld(8);
       fx.glow.spawn({ pos: tip, vel: randomInSphere(new THREE.Vector3(), 0.4), life: 0.3, size: 0.04, sizeEnd: 0, colour: sparkle, drag: 2 });
     }
+    overlay.otherHand = tracker.otherHandVisible;
     if (handMode && showCam) overlay.draw(handFrame, st, performance.now());
     hud.update(now);
 

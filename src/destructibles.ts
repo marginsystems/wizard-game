@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { RAPIER, type Body, type Physics } from './physics.ts';
 import { type Kit, piece, pieceBox } from './world/kit.ts';
-import { centroidOf, hullPoints, meshOfParts, partsOf, shatterParts, splitParts, type Part } from './slice.ts';
+import { centroidOf, freshCutMaterial, partsOf, shatterParts, splitParts, type Part } from './slice.ts';
+import type { Chunks } from './chunks.ts';
 import { heightAt } from './world/terrain.ts';
 import { mulberry32, Spring } from './util.ts';
 import type { Effects } from './fx/effects.ts';
@@ -45,7 +46,6 @@ const MATERIAL_OF: Record<string, Template['material']> = {
 
 const DENSITY: Record<Template['material'], number> = { wood: 0.45, stone: 1.6, straw: 0.25, metal: 2 };
 
-const MAX_SHARDS = 260;
 const RESPAWN_SECONDS = 11;
 const DISTURBED_RESPAWN_SECONDS = 24;
 
@@ -58,7 +58,7 @@ export class Destructibles {
   /** Wood crack sounds are rate limited so a big blast is not a wall of noise. */
   private lastCrack = 0;
 
-  constructor(private kit: Kit, private physics: Physics, private fx: Effects, private sfx: Sfx) {
+  constructor(private kit: Kit, private physics: Physics, private fx: Effects, private sfx: Sfx, private chunks: Chunks) {
     this.group.name = 'destructibles';
   }
 
@@ -171,10 +171,10 @@ export class Destructibles {
     p.object.updateMatrixWorld(true);
     const matrix = p.object.matrixWorld.clone();
     const rot = p.object.quaternion.clone();
-    const pieces = shatterParts(p.template.parts, count);
+    const pieces = shatterParts(p.template.parts, count, undefined, freshCutMaterial());
     const centre = p.template.centre;
     this.retire(p);
-    for (const parts of pieces) this.spawnShard(parts, matrix, rot, centre, base, burst);
+    for (const parts of pieces) this.spawnShard(p.template, parts, matrix, rot, centre, base, burst);
     this.impactFx(p, Math.min(1, dv.length() / 18));
   }
 
@@ -185,15 +185,15 @@ export class Destructibles {
     const matrix = p.object.matrixWorld.clone();
     const inv = matrix.clone().invert();
     const local = plane.clone().applyMatrix4(inv);
-    const [a, b] = splitParts(p.template.parts, local);
+    const [a, b] = splitParts(p.template.parts, local, freshCutMaterial(new THREE.Color(0.55, 0.85, 1.6)));
     if (a.length === 0 || b.length === 0) { this.shatter(p, dv, apart, 4); return; }
     const lin = p.body.body.linvel();
     const base = new THREE.Vector3(lin.x, lin.y, lin.z).add(dv);
     const rot = p.object.quaternion.clone();
     this.retire(p);
     const n = plane.normal;
-    this.spawnShard(a, matrix, rot, null, base.clone().addScaledVector(n, apart), 0.4, 8);
-    this.spawnShard(b, matrix, rot, null, base.clone().addScaledVector(n, -apart), 0.4, 8);
+    this.spawnShard(p.template, a, matrix, rot, null, base.clone().addScaledVector(n, apart), 0.4, 8);
+    this.spawnShard(p.template, b, matrix, rot, null, base.clone().addScaledVector(n, -apart), 0.4, 8);
     this.impactFx(p, 0.7);
   }
 
@@ -215,35 +215,16 @@ export class Destructibles {
     }
   }
 
-  private spawnShard(parts: Part[], matrix: THREE.Matrix4, rot: THREE.Quaternion, burstCentre: THREE.Vector3 | null, base: THREE.Vector3, burst: number, life = 6 + Math.random() * 3): void {
-    const own = parts.map((x) => ({ geometry: x.geometry.clone(), material: x.material }));
-    const c = centroidOf(own);
-    for (const x of own) x.geometry.translate(-c.x, -c.y, -c.z);
-    const world = c.clone().applyMatrix4(matrix);
-    const obj = meshOfParts(own);
-    obj.position.copy(world);
-    obj.quaternion.copy(rot);
-    this.group.add(obj);
-    const rb = this.physics.world.createRigidBody(
-      RAPIER.RigidBodyDesc.dynamic().setTranslation(world.x, world.y, world.z).setRotation(rot).setLinearDamping(0.08).setAngularDamping(0.25).setCcdEnabled(true),
-    );
-    const pts = hullPoints(own);
-    const hull = pts.length >= 12 ? RAPIER.ColliderDesc.convexHull(pts) : null;
-    const col = (hull ?? RAPIER.ColliderDesc.ball(0.12)).setDensity(0.6).setFriction(0.8).setRestitution(0.15);
-    this.physics.world.createCollider(col, rb);
+  /** Pieces become chunks, so they can be cut again in the air. */
+  private spawnShard(t: Template, parts: Part[], matrix: THREE.Matrix4, rot: THREE.Quaternion, burstCentre: THREE.Vector3 | null, base: THREE.Vector3, burst: number, life = 6 + Math.random() * 3): void {
+    const c = centroidOf(parts);
     const out = burstCentre ? c.clone().sub(burstCentre).applyQuaternion(rot).normalize() : new THREE.Vector3();
     const v = base.clone().addScaledVector(out, burst * (0.6 + Math.random() * 0.8));
     v.x += (Math.random() - 0.5) * burst * 0.4;
     v.y += Math.random() * burst * 0.3;
     v.z += (Math.random() - 0.5) * burst * 0.4;
-    rb.setLinvel({ x: v.x, y: v.y, z: v.z }, true);
-    rb.setAngvel({ x: (Math.random() - 0.5) * 14, y: (Math.random() - 0.5) * 14, z: (Math.random() - 0.5) * 14 }, true);
-    const body = this.physics.register({ body: rb, object: obj, kind: 'shard', ref: null });
-    this.shards.push({ body, dieAt: this.time + life, born: this.time, fading: false, scale: 1 });
-    if (this.shards.length > MAX_SHARDS) {
-      const oldest = this.shards.find((s) => !s.fading);
-      if (oldest) oldest.dieAt = Math.min(oldest.dieAt, this.time);
-    }
+    const angvel = new THREE.Vector3((Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14);
+    this.chunks.spawn(parts, matrix, { stuff: t.material, colour: t.colour, owner: 'prop', vel: v, angvel, life });
   }
 
   /** Put everything back where it started. */

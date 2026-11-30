@@ -78,8 +78,8 @@ const VERT = /* glsl */ `
     float tall = 0.55 + 0.9 * clump;
     if (uFlower > 0.5) {
       // Flowers grow in patches, one colour per patch.
-      float patch = gNoise(world * 0.11 + 17.0);
-      keep *= step(0.58, patch + rnd.w * 0.12);
+      float flowerPatch = gNoise(world * 0.11 + 17.0);
+      keep *= step(0.58, flowerPatch + rnd.w * 0.12);
       int ci = int(floor(gNoise(world * 0.025 - 9.0) * 4.99));
       vTint = uPalette[ci] * (0.85 + 0.3 * rnd.w);
       tall = 0.8 + 0.5 * clump;

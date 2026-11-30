@@ -15,17 +15,23 @@ Open http://localhost:8793, pick **Play with hand tracking**, and allow the came
 
 | Spell | Gesture | Key |
 | --- | --- | --- |
-| Cleave | Swipe an open hand fast | 1 / left click |
-| Fireball | Point a finger and flick it | 2 / right click |
-| Force Push | Push an open palm at the camera | 3 / E |
-| Meteor | Make a fist and slam it down | 4 / Q |
+| Cleave | Swipe an open hand fast: everything on the line you draw is cut in two | 1 / left click |
+| Fireball | Point a finger and flick it: blows a hole in walls | 2 / right click |
+| Force Push | Push an open palm at the camera: punches through the wall in front | 3 / E |
+| Meteor | Make a fist and slam it down: digs a crater, throws everything around | 4 / Q |
 
-WASD to move, Shift to run, Space to jump, V switches first and third person, R resets the props, M turns sound on.
+WASD to move, Shift to run, Space to jump, V switches first and third person, R rebuilds the village and fills the craters, M turns sound on.
+
+Tracking follows only your right hand, so the other one can hold a mic. If your camera mirrors its own feed and it follows the wrong hand, press J to swap (remembered in the browser).
 
 ## Layout
 
 - `src/hand/`: webcam tracking (`tracker.ts`), gesture rules (`gestures.ts`), the webcam inset, and a synthetic hand for testing (`window.__wizard.gesture('cleave')`).
-- `src/spells.ts`: the four spells; `src/destructibles.ts` and `src/slice.ts` split and shatter props into physics shards.
+- `src/spells.ts`: the four spells.
+- `src/slice.ts`: exact plane cutting. Triangles crossing the plane are clipped with every attribute interpolated, and each cut face gets a cap that glows and cools.
+- `src/chunks.ts`: everything breakable after it first breaks. Buildings are one mesh each, fixed until cut; a cut leaves the grounded stump standing and slides the loose part off; explosions carve a box out and shatter it; big pieces crumble when they land hard, then sink away. Every piece can be cut again.
+- `src/destructibles.ts`: the props (barrels, crates, fences) and where they stand; their pieces become chunks.
+- `src/world/ground.ts`: craters. The terrain mesh, its colours, the grass field and a tiled physics collider are updated in place.
 - `src/world/`: terrain, grass, sky, and the village built from the Movement Lab prop kits.
 - `src/fx/`: particles, screen shake, hitstop, bloom and the impact pass.
 

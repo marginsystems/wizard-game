@@ -9,7 +9,7 @@ export interface Body {
   body: RAPIER.RigidBody;
   object: THREE.Object3D;
   /** Called when a spell hits this body; destructibles use it to shatter. */
-  kind: 'prop' | 'shard';
+  kind: 'prop' | 'shard' | 'chunk';
   ref: unknown;
   /** Previous step pose, for render interpolation. */
   prevPos: THREE.Vector3;

@@ -1,12 +1,14 @@
 import * as THREE from 'three';
 import { RAPIER, type Physics } from './physics.ts';
 import type { Destructibles, Prop } from './destructibles.ts';
+import type { Chunk, Chunks } from './chunks.ts';
 import type { Effects } from './fx/effects.ts';
 import { randomInSphere } from './fx/effects.ts';
 import type { Sfx } from './audio.ts';
 import type { SpellKind } from './hand/gestures.ts';
 import { heightAt } from './world/terrain.ts';
 import { type Kit, piece } from './world/kit.ts';
+import { partsOf, shatterParts } from './slice.ts';
 
 /**
  * The four spells. Each one is a moving effect that queries the physics world
@@ -25,6 +27,14 @@ export interface CastRequest {
   /** Screen-space direction of the gesture (x right, y down). */
   screenDir: { x: number; y: number };
   power: number;
+  /** The camera position. */
+  eye: THREE.Vector3;
+  /**
+   * The cut a swipe draws: the plane through the eye that projects to the
+   * swipe's line on screen, the view ray through the hand, and the swipe
+   * direction in the world.
+   */
+  cut: { plane: THREE.Plane; ray: THREE.Vector3; along: THREE.Vector3 };
 }
 
 interface Active { update(dt: number): boolean }
@@ -76,11 +86,13 @@ function arcGeometry(inner: number, outer: number, sweep: number, segments = 40)
 }
 
 export class Spells {
+  /** Digs a crater into the ground (set by the game). */
+  onCrater: ((x: number, z: number, r: number, depth: number) => void) | null = null;
   private active: Active[] = [];
   private arc = arcGeometry(2.1, 3.3, Math.PI * 0.95);
   private meteorRock: THREE.Object3D;
 
-  constructor(private scene: THREE.Scene, private physics: Physics, private props: Destructibles, private fx: Effects, private sfx: Sfx, kit: Kit, private playerCollider: () => RAPIER.Collider) {
+  constructor(private scene: THREE.Scene, private physics: Physics, private props: Destructibles, private chunks: Chunks, private fx: Effects, private sfx: Sfx, kit: Kit, private playerCollider: () => RAPIER.Collider) {
     this.meteorRock = piece(kit, 'Rock_B');
   }
 
@@ -99,24 +111,24 @@ export class Spells {
 
   private cleave(c: CastRequest): void {
     const power = 0.8 + c.power * 0.6;
-    // The blade lies across the swipe: its long axis follows the gesture.
-    let sx = c.screenDir.x, sy = c.screenDir.y;
-    if (Math.hypot(sx, sy) < 0.1) { sx = 1; sy = 0.15; }
-    const swipe = tmp.copy(c.camRight).multiplyScalar(sx).addScaledVector(c.camUp, -sy).normalize().clone();
-    const fwd = c.aim.clone();
-    fwd.addScaledVector(swipe, -fwd.dot(swipe)).normalize();
-    // Arc local axes: x points toward the leading edge (forward), z is the blade plane normal.
-    const normal = new THREE.Vector3().crossVectors(fwd, swipe).normalize();
+    // The blade flies down the view ray through the hand, lying in the cut plane,
+    // so what it cuts lines up with the swipe on screen.
+    const fwd = c.cut.ray.clone();
+    const swipe = c.cut.along.clone();
+    const normal = c.cut.plane.normal.clone();
+    const plane = c.cut.plane.clone();
     const basis = new THREE.Matrix4().makeBasis(fwd, swipe, normal);
+    // Tilt the crescent toward the camera so it reads as a blade, not an edge-on line.
+    const tilt = new THREE.Quaternion().setFromAxisAngle(swipe, 0.65);
     const mat = new THREE.ShaderMaterial({
       vertexShader: SLASH_VERT, fragmentShader: SLASH_FRAG,
       uniforms: { uColour: { value: new THREE.Color(0.6, 1.6, 3.6) }, uAlpha: { value: 1 } },
       transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
     });
     const mesh = new THREE.Mesh(this.arc, mat);
-    mesh.quaternion.setFromRotationMatrix(basis);
-    // Start with the arc's centre a little behind the caster's hand so the blade sweeps out of it.
-    const centre = c.origin.clone().addScaledVector(fwd, -2.2);
+    mesh.quaternion.setFromRotationMatrix(basis).premultiply(tilt);
+    const start = plane.projectPoint(c.origin, new THREE.Vector3());
+    const centre = start.clone().addScaledVector(fwd, -2.2);
     mesh.position.copy(centre);
     mesh.renderOrder = 12;
     this.scene.add(mesh);
@@ -127,6 +139,7 @@ export class Spells {
     mesh.add(glow);
     glow.position.set(0, 0, 0);
     glow.quaternion.identity();
+    this.slashLine(c);
 
     this.sfx.whoosh(0.45, 2400, 380, 0.9, 1.2);
     this.sfx.shimmer(660, 0.08, 0.5);
@@ -134,57 +147,147 @@ export class Spells {
     this.fx.punch(0.25, 0.6, 0, 0.12);
 
     const hit = new Set<Prop>();
-    const speed = 46;
-    const range = 34 * power;
+    const done = new Set<number>();
+    const speed = 52;
+    const range = 48 * power;
     let travelled = 0, t = 0;
-    const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(normal, centre);
+    const eye = c.eye.clone();
     this.active.push({
       update: (dt) => {
         t += dt;
         const step = speed * dt;
         travelled += step;
         mesh.position.addScaledVector(fwd, step);
-        const grow = 1 + travelled / range * 0.9;
+        // Grow with distance so the blade keeps its size on screen.
+        const grow = 1 + travelled / 9;
         mesh.scale.setScalar(grow * power);
         const alpha = Math.min(1, t * 20) * (1 - Math.max(0, (travelled - range * 0.7) / (range * 0.3)));
         mat.uniforms['uAlpha']!.value = alpha;
         (glow.material as THREE.ShaderMaterial).uniforms['uAlpha']!.value = alpha * 0.5;
-        // The cutting edge: the arc's outer rim in front of the centre.
         const reach = 3.3 * grow * power;
+        const front = tmp.copy(mesh.position).sub(eye).dot(fwd) + reach;
         const edgeCentre = tmp2.copy(mesh.position).addScaledVector(fwd, reach * 0.75);
-        // Sparkles off the edge.
         for (let i = 0; i < 3; i++) {
           const a = (Math.random() - 0.5) * Math.PI * 0.9;
           const p = mesh.position.clone().addScaledVector(fwd, Math.cos(a) * reach).addScaledVector(swipe, Math.sin(a) * reach);
           this.fx.glow.spawn({ pos: p, vel: fwd.clone().multiplyScalar(6).add(randomInSphere(new THREE.Vector3(), 2)), life: 0.35, size: 0.35, sizeEnd: 0, colour: new THREE.Color(0.8, 1.8, 3.5), drag: 3 });
         }
-        // Cut anything the blade passes through.
+        const dv = fwd.clone().setY(0).normalize().multiplyScalar(7 * power).addScaledVector(swipe, 5 * power).add(new THREE.Vector3(0, 2, 0));
+        // Buildings and loose pieces: cut exactly along the plane once the blade reaches them.
+        let cutsThisFrame = 0;
+        for (const ch of this.chunks.near(edgeCentre, reach * 1.6 + 6)) {
+          if (done.has(ch.id) || cutsThisFrame >= 3) continue;
+          const p = this.chunks.centre(ch);
+          if (Math.abs(plane.distanceToPoint(p)) > ch.radius) continue;
+          const rel = p.clone().sub(eye);
+          const depth = rel.dot(fwd);
+          if (depth - ch.radius > front || depth + ch.radius < 0.5) continue;
+          if (Math.abs(p.clone().sub(mesh.position).dot(swipe)) > reach * 1.6 + ch.radius) continue;
+          done.add(ch.id);
+          // Pieces fall sideways across the view rather than away from it.
+          const pieces = this.chunks.cut(ch, plane, swipe.clone().multiplyScalar(4 * power).add(new THREE.Vector3(0, 1, 0)), 1.6 * power, swipe);
+          if (!pieces) continue;
+          cutsThisFrame++;
+          for (const n of pieces) done.add(n.id);
+          const big = ch.extent > 4;
+          this.fx.freeze(big ? 0.08 : 0.04);
+          this.fx.shake(big ? 0.45 : 0.12);
+          if (big) this.fx.punch(0.35, 0.8, 0.05, 0.15);
+        }
+        // Props in the blade's path.
         for (const b of this.props.bodiesNear(edgeCentre, reach * 1.05)) {
+          if (b.kind === 'chunk') continue;
           const p = this.props.centreOf(b);
           if (Math.abs(plane.distanceToPoint(p)) > 1.1 * grow) continue;
           const along = tmp.copy(p).sub(mesh.position);
           if (along.dot(fwd) < -0.5) continue;
-          const dv = fwd.clone().multiplyScalar(9 * power).addScaledVector(swipe, 5 * power).add(new THREE.Vector3(0, 3, 0));
           if (b.kind === 'prop') {
             const prop = b.ref as Prop;
             if (hit.has(prop)) continue;
             hit.add(prop);
-            plane.setFromNormalAndCoplanarPoint(normal, mesh.position);
             this.props.slice(prop, plane, dv, 4.5 * power);
             this.fx.sparks(p, new THREE.Color(1.2, 2.2, 3.6), 22, 9, 0.3);
             this.fx.freeze(0.045);
             this.fx.shake(0.12);
           } else {
-            this.props.push(b, dv.multiplyScalar(0.6));
+            this.props.push(b, dv.clone().multiplyScalar(0.6));
           }
         }
-        // Grass parts along the blade.
         if (Math.random() < 0.5) this.fx.blast(edgeCentre.x, edgeCentre.z, 2.4 * grow, 0.6, 0.9);
-        const done = travelled > range;
-        if (done) { this.scene.remove(mesh); mat.dispose(); (glow.material as THREE.Material).dispose(); }
-        return !done;
+        const over = travelled > range;
+        if (over) { this.scene.remove(mesh); mat.dispose(); (glow.material as THREE.Material).dispose(); }
+        return !over;
       },
     });
+  }
+
+  /** The swipe drawn across the screen as a bright streak, Fruit Ninja style. */
+  private slashLine(c: CastRequest): void {
+    const depth = 3;
+    const centre = c.eye.clone().addScaledVector(c.cut.ray, depth);
+    const len = 14, width = 0.06;
+    const geo = new THREE.PlaneGeometry(len, width, 1, 1);
+    const mat = new THREE.ShaderMaterial({
+      vertexShader: SLASH_VERT,
+      fragmentShader: /* glsl */ `
+        uniform float uReveal;
+        uniform float uAlpha;
+        varying vec2 vUv;
+        void main() {
+          float across = 1.0 - abs(vUv.y - 0.5) * 2.0;
+          float head = smoothstep(uReveal, uReveal - 0.08, vUv.x);
+          float tail = smoothstep(0.0, 0.35, vUv.x);
+          vec3 c = mix(vec3(0.5, 1.2, 3.0), vec3(3.0), pow(across, 3.0));
+          gl_FragColor = vec4(c, across * head * tail * uAlpha);
+        }`,
+      uniforms: { uReveal: { value: 0 }, uAlpha: { value: 1 } },
+      transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    // Long axis along the swipe, facing the camera.
+    const z = c.cut.ray.clone().negate();
+    const x = c.cut.along.clone();
+    const y = new THREE.Vector3().crossVectors(z, x).normalize();
+    mesh.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
+    mesh.position.copy(centre);
+    mesh.renderOrder = 20;
+    this.scene.add(mesh);
+    let t = 0;
+    this.active.push({
+      update: (dt) => {
+        t += dt;
+        mat.uniforms['uReveal']!.value = Math.min(1.1, t / 0.07);
+        mat.uniforms['uAlpha']!.value = Math.max(0, 1 - Math.max(0, t - 0.08) / 0.22);
+        mesh.scale.y = 1 + t * 6;
+        if (t > 0.3) { this.scene.remove(mesh); geo.dispose(); mat.dispose(); return false; }
+        return true;
+      },
+    });
+  }
+
+  /** Blow chunks apart around a point: big ones get a hole carved out, small ones shatter. */
+  private breakChunks(at: THREE.Vector3, radius: number, hole: THREE.Vector3, burst: number, maxCarves: number): void {
+    let carves = 0;
+    const list = this.chunks.near(at, radius).sort((a, b) => this.chunks.centre(a).distanceTo(at) - this.chunks.centre(b).distanceTo(at));
+    for (const ch of list) {
+      const centre = this.chunks.centre(ch);
+      const off = centre.clone().sub(at);
+      const d = Math.max(0, off.length() - ch.radius * 0.5);
+      const fall = 1 - Math.min(1, d / radius);
+      const dir = off.normalize();
+      dir.y = Math.abs(dir.y) + 0.6;
+      dir.normalize();
+      const dv = dir.multiplyScalar((6 + 12 * fall) * (burst / 12));
+      if (ch.extent > 3.5) {
+        if (carves >= maxCarves) continue;
+        carves++;
+        this.chunks.carve(ch, at, hole, Math.random() * Math.PI, dv.multiplyScalar(0.4), burst, Math.round(5 + hole.length() * 0.8));
+      } else if (ch.extent > 0.6 && fall > 0.35 && Math.random() < 0.7) {
+        this.chunks.shatter(ch, at, 3, dv, burst * 0.4);
+      } else {
+        this.chunks.push(ch as Chunk, dv, 2);
+      }
+    }
   }
 
   // ---- Fireball: a projectile that explodes on contact ----
@@ -252,7 +355,9 @@ export class Spells {
     this.fx.freeze(0.07);
     this.fx.punch(0.5, 0.9, 0.06, 0.22);
     this.sfx.boom(0.9 * strength, at);
+    this.breakChunks(at, radius * 1.3, new THREE.Vector3(2.3, 2.3, 2.3).multiplyScalar(radius / 6.5), 13 * strength, 2);
     for (const b of this.props.bodiesNear(at, radius * 1.6)) {
+      if (b.kind === 'chunk') continue;
       const c = this.props.centreOf(b);
       const off = c.clone().sub(at);
       const d = off.length();
@@ -290,13 +395,30 @@ export class Spells {
     this.fx.dust(feet.addScaledVector(fwd, 3), 2.2, 26, new THREE.Color(0.6, 0.55, 0.46));
     const wave = { r: 0 };
     const struck = new Set<unknown>();
+    // A wall in front of the push gets a hole blown through it.
+    const ray = new RAPIER.Ray({ x: origin.x, y: origin.y, z: origin.z }, { x: fwd.x, y: fwd.y, z: fwd.z });
+    const hitWall = this.physics.world.castRay(ray, range * 0.6, true, undefined, undefined, this.playerCollider());
+    if (hitWall) {
+      const body = this.physics.bodyOfCollider(hitWall.collider.handle);
+      const ch = body && this.chunks.chunkOf(body);
+      if (ch && ch.extent > 3.5) {
+        const at = origin.clone().addScaledVector(fwd, hitWall.timeOfImpact + 0.6);
+        const delay = hitWall.timeOfImpact / 42;
+        setTimeout(() => {
+          this.chunks.carve(ch, at, new THREE.Vector3(1.5, 1.7, 1.5).multiplyScalar(power), Math.atan2(fwd.x, fwd.z), fwd.clone().multiplyScalar(16 * power).add(new THREE.Vector3(0, 3, 0)), 9 * power, 7);
+          this.fx.shake(0.35);
+          this.fx.freeze(0.05);
+        }, delay * 1000);
+      }
+    }
+    const shoved = new Set<number>();
     this.active.push({
       update: (dt) => {
         wave.r += dt * 42;
         const ahead = origin.clone().addScaledVector(fwd, Math.min(wave.r, range));
         this.fx.blast(ahead.x, ahead.z, 5, 1.1, 0.8);
         for (const b of this.props.bodiesNear(origin, Math.min(wave.r, range))) {
-          if (struck.has(b)) continue;
+          if (struck.has(b) || b.kind === 'chunk') continue;
           const p = this.props.centreOf(b);
           const off = p.clone().sub(origin);
           const d = off.length();
@@ -307,6 +429,15 @@ export class Spells {
           const dv = fwd.clone().multiplyScalar((14 + 20 * fall) * power).add(new THREE.Vector3(0, 5 + 5 * fall, 0));
           if (b.kind === 'prop' && d < range * 0.35 && Math.random() < 0.6) this.props.shatter(b.ref as Prop, dv, 5, 5);
           else this.props.push(b, dv, 2.5);
+        }
+        for (const ch of this.chunks.near(origin, Math.min(wave.r, range))) {
+          if (ch.fixed || shoved.has(ch.id)) continue;
+          const off = this.chunks.centre(ch).sub(origin);
+          const d = off.length();
+          if (off.normalize().dot(fwd) < coneCos && d > 2.5) continue;
+          shoved.add(ch.id);
+          const fall = 1 - d / range;
+          this.chunks.push(ch, fwd.clone().multiplyScalar((14 + 20 * fall) * power).add(new THREE.Vector3(0, 5 + 5 * fall, 0)), 2.5);
         }
         return wave.r < range;
       },
@@ -356,32 +487,74 @@ export class Spells {
   }
 
   private impact(at: THREE.Vector3, radius: number): void {
-    this.fx.fireBurst(at.clone().add(new THREE.Vector3(0, 1, 0)), radius * 0.55);
-    this.fx.dust(at, radius * 0.6, 60);
-    this.fx.light(at.clone().add(new THREE.Vector3(0, 3, 0)), 0xffa04a, 600, 0.9, radius * 5);
+    // A real crater: the ground is dug out and everything nearby is thrown.
+    const craterR = radius * 0.95;
+    this.onCrater?.(at.x, at.z, craterR, radius * 0.4);
+    const floor = at.clone().setY(heightAt(at.x, at.z));
+    this.fx.fireBurst(at.clone().add(new THREE.Vector3(0, 1, 0)), radius * 0.6);
+    this.fx.dust(at, radius * 0.8, 90);
+    this.fx.light(at.clone().add(new THREE.Vector3(0, 3, 0)), 0xffa04a, 700, 1.0, radius * 5);
     const up = new THREE.Vector3(0, 1, 0);
-    this.fx.ring(at.clone().setY(at.y + 0.2), up, new THREE.Color(3.5, 1.6, 0.5), 1, radius * 2.4, 0.7, 0.25);
-    this.fx.ring(at.clone().setY(at.y + 0.3), up, new THREE.Color(1.6, 1.2, 1), 1, radius * 3.4, 1.0, 0.12);
-    this.fx.scorch(at, radius * 0.6);
-    this.fx.blast(at.x, at.z, radius * 2.4, 2, 2.2);
+    this.fx.ring(at.clone().setY(at.y + 0.6), up, new THREE.Color(3.5, 1.6, 0.5), 1, radius * 2.6, 0.7, 0.25);
+    this.fx.ring(at.clone().setY(at.y + 0.8), up, new THREE.Color(1.6, 1.2, 1), 1, radius * 4, 1.1, 0.12);
+    this.fx.blast(at.x, at.z, radius * 3, 2.2, 2.4);
     this.fx.shake(1);
-    this.fx.freeze(0.1);
-    this.fx.punch(0.8, 1.4, 0.14, 0.4);
-    this.sfx.boom(1.5, at);
-    // Rocks thrown out of the crater.
-    for (let i = 0; i < 40; i++) {
-      const a = Math.random() * Math.PI * 2;
-      this.fx.chips(at.clone().add(new THREE.Vector3(Math.cos(a), 0.3, Math.sin(a))), new THREE.Color(0.35, 0.3, 0.25), 1, 14);
+    this.fx.freeze(0.12);
+    this.fx.punch(0.9, 1.5, 0.16, 0.45);
+    this.sfx.boom(1.6, at);
+    // Earth and rock sprayed out of the bowl.
+    for (let i = 0; i < 70; i++) {
+      const a = Math.random() * Math.PI * 2, r = Math.random() * craterR * 0.8;
+      this.fx.chips(floor.clone().add(new THREE.Vector3(Math.cos(a) * r, 0.5, Math.sin(a) * r)), i % 3 ? new THREE.Color(0.3, 0.22, 0.15) : new THREE.Color(0.45, 0.42, 0.38), 1, 18);
     }
-    for (const b of this.props.bodiesNear(at, radius * 2)) {
+    // The meteor itself breaks into glowing boulders that tumble out.
+    const rock = this.meteorRock.clone();
+    rock.scale.setScalar(1.8);
+    rock.updateMatrixWorld(true);
+    const rockParts = partsOf(rock, new THREE.Matrix4());
+    const frame = new THREE.Matrix4().makeTranslation(floor.x, floor.y + 1.2, floor.z);
+    for (const parts of shatterParts(rockParts, 7)) {
+      const a = Math.random() * Math.PI * 2;
+      const vel = new THREE.Vector3(Math.cos(a) * (6 + Math.random() * 8), 9 + Math.random() * 9, Math.sin(a) * (6 + Math.random() * 8));
+      this.chunks.spawn(parts, frame, { stuff: 'stone', colour: new THREE.Color(0.35, 0.3, 0.28), owner: 'prop', vel, angvel: randomInSphere(new THREE.Vector3(), 8), life: 9 + Math.random() * 4 });
+    }
+    // Buildings in reach lose a huge bite.
+    this.breakChunks(at, radius * 1.7, new THREE.Vector3(radius * 0.65, radius * 0.85, radius * 0.65), 22, 3);
+    // Direct blast.
+    for (const b of this.props.bodiesNear(at, radius * 2.2)) {
+      if (b.kind === 'chunk') continue;
       const c = this.props.centreOf(b);
       const off = c.clone().sub(at);
       const d = off.length();
-      const fall = 1 - Math.min(1, d / (radius * 2));
+      const fall = 1 - Math.min(1, d / (radius * 2.2));
       const dir = off.setY(0).normalize();
-      const dv = dir.multiplyScalar(8 + 14 * fall).add(new THREE.Vector3(0, 10 + 16 * fall, 0));
-      if (b.kind === 'prop' && d < radius) this.props.shatter(b.ref as Prop, dv, 7 + 5 * fall, 8);
-      else this.props.push(b, dv, 3);
+      const dv = dir.multiplyScalar(9 + 16 * fall).add(new THREE.Vector3(0, 14 + 20 * fall, 0));
+      if (b.kind === 'prop' && d < radius * 1.1) this.props.shatter(b.ref as Prop, dv, 8 + 6 * fall, 8);
+      else this.props.push(b, dv, 3.5);
     }
+    // A shockwave rolls out through the ground: everything further out hops.
+    const hopped = new Set<unknown>();
+    let wave = radius * 2.2;
+    const maxR = radius * 6;
+    this.active.push({
+      update: (dt) => {
+        const from = wave;
+        wave += dt * 38;
+        if (Math.random() < 0.6) this.fx.blast(at.x, at.z, wave, 1, 0.5);
+        for (const b of this.props.bodiesNear(at, wave)) {
+          if (hopped.has(b)) continue;
+          const c = this.props.centreOf(b);
+          const d = c.distanceTo(at);
+          if (d < from) { hopped.add(b); continue; }
+          hopped.add(b);
+          const fall = 1 - Math.min(1, d / maxR);
+          const out = c.clone().sub(at).setY(0).normalize();
+          const dv = out.multiplyScalar(2 + 4 * fall).add(new THREE.Vector3(0, 4 + 8 * fall, 0));
+          if (b.kind === 'chunk') { const ch = this.chunks.chunkOf(b); if (ch) this.chunks.push(ch, dv, 1.5); }
+          else this.props.push(b, dv, 1.5);
+        }
+        return wave < maxR;
+      },
+    });
   }
 }

@@ -3,6 +3,9 @@ import { type Kit, KitInstancer, paintedCell, pieceBox } from './kit.ts';
 import { clearGrass, heightAt, pathDistance, type Terrain } from './terrain.ts';
 import type { Physics } from '../physics.ts';
 import { mulberry32 } from '../util.ts';
+import { KitCollector, type Placer } from './blueprint.ts';
+import { mergeByMaterial, partsOf } from '../slice.ts';
+import type { Blueprint } from '../chunks.ts';
 
 /**
  * The village: Gothic houses assembled from the Movement Lab wall kit (2 m wall
@@ -51,6 +54,8 @@ export interface Town {
   footprints: Footprint[];
   /** Spots where destructibles should not be placed. */
   blocked(x: number, z: number, margin: number): boolean;
+  /** Buildings that can be cut and broken (they are not part of `group`). */
+  buildings: Blueprint[];
 }
 
 interface WallSet { plain: string; alt?: string; window?: string; lit?: string; door?: string; fill: string }
@@ -71,7 +76,7 @@ function merlonsAlong(from: number, to: number): number[] {
   return Array.from({ length: n }, (_, i) => from + cell * (i + 0.5));
 }
 
-function buildHouse(kit: Kit, inst: KitInstancer, h: House, baseY: number, rand: () => number, extras: THREE.Group): number {
+function buildHouse(kit: Kit, inst: Placer, h: House, baseY: number, rand: () => number, extras: THREE.Group): number {
   const { cx, cz, w, d } = h;
   const x0 = cx - w / 2, x1 = cx + w / 2, z0 = cz - d / 2, z1 = cz + d / 2;
   const wallTop = h.storeys * STOREY;
@@ -220,39 +225,49 @@ export function buildTown(kit: Kit, terrain: Terrain, physics: Physics): Town {
   const extras = new THREE.Group();
   const rand = mulberry32(7);
   const footprints: Footprint[] = [];
+  const buildings: Blueprint[] = [];
+  const blueprint = (name: string, col: KitCollector, extra: THREE.Object3D | null, stone: boolean): void => {
+    const parts = [...col.parts, ...(extra ? partsOf(extra, new THREE.Matrix4()) : [])];
+    const colour = stone ? new THREE.Color(0.55, 0.52, 0.48) : new THREE.Color(0.7, 0.6, 0.48);
+    buildings.push({ name, parts: mergeByMaterial(parts), stuff: stone ? 'stone' : 'wood', colour });
+  };
 
   for (const h of HOUSES) {
     const xs = [h.cx - h.w / 2, h.cx + h.w / 2], zs = [h.cz - h.d / 2, h.cz + h.d / 2];
     let base = Infinity;
     for (const x of xs) for (const z of zs) base = Math.min(base, heightAt(x, z));
     base -= 0.05;
-    const top = buildHouse(kit, inst, h, base, rand, extras);
+    // Each house is collected into its own breakable mesh (colliders come with it).
+    const col = new KitCollector(kit);
+    const own = new THREE.Group();
+    buildHouse(kit, col, h, base, rand, own);
+    blueprint(`house ${h.cx},${h.cz}`, col, own, !!h.stone);
     const hw = h.w / 2, hd = h.d / 2;
-    physics.addStaticBox(h.cx, base + top / 2, h.cz, hw, top / 2 + 0.3, hd);
-    if (h.turret) {
-      const sx = h.turret.endsWith('w') ? -1 : 1, sz = h.turret.startsWith('n') ? -1 : 1;
-      physics.addStaticCylinder(h.cx + sx * (hw + TURRET_OFFSET), base + (h.storeys + 1) * STOREY / 2 + 1, h.cz + sz * (hd + TURRET_OFFSET), (h.storeys + 1) * STOREY / 2 + 1, 1.5);
-    }
     footprints.push({ cx: h.cx, cz: h.cz, hw: hw + (h.turret ? 2.4 : 0.6), hd: hd + (h.turret ? 2.4 : 0.6) });
     clearGrass(terrain, h.cx, h.cz, hw + 0.2, hd + 0.2);
   }
 
   // Watchtower, fountain, well and lamps: static landmarks.
-  const landmark = (name: string, x: number, z: number, ry: number, scale = 1, collider: 'box' | 'cyl' = 'box'): void => {
+  const landmark = (name: string, x: number, z: number, ry: number, scale = 1, collider: 'box' | 'cyl' | 'breakable' = 'box'): void => {
     const y = heightAt(x, z) - 0.05;
-    inst.place(name, x, y, z, ry, scale);
+    if (collider === 'breakable') {
+      const col = new KitCollector(kit);
+      col.place(name, x, y, z, ry, scale);
+      blueprint(name, col, null, true);
+    } else inst.place(name, x, y, z, ry, scale);
     const b = pieceBox(kit, name);
     const size = b.getSize(new THREE.Vector3()).multiplyScalar(scale);
     const centre = b.getCenter(new THREE.Vector3()).multiplyScalar(scale);
-    if (collider === 'cyl') physics.addStaticCylinder(x + centre.x, y + centre.y, z + centre.z, size.y / 2, Math.max(size.x, size.z) / 2 * 0.9);
+    if (collider === 'breakable') { /* the chunk brings its own collider */ }
+    else if (collider === 'cyl') physics.addStaticCylinder(x + centre.x, y + centre.y, z + centre.z, size.y / 2, Math.max(size.x, size.z) / 2 * 0.9);
     else physics.addStaticBox(x + centre.x, y + centre.y, z + centre.z, size.x / 2 * 0.9, size.y / 2, size.z / 2 * 0.9, ry);
     footprints.push({ cx: x, cz: z, hw: size.x / 2 + 0.8, hd: size.z / 2 + 0.8 });
     clearGrass(terrain, x, z, size.x / 2 * 0.8, size.z / 2 * 0.8, ry);
   };
-  landmark('Watchtower', 26, -48, 0.3, 1);
+  landmark('Watchtower', 26, -48, 0.3, 1, 'breakable');
   landmark('Fountain_Gothic', 0, -2, 0, 1, 'cyl');
   landmark('Well_Stone', -9, 27, 0, 1, 'cyl');
-  landmark('Monument', -30, -48, 0.6, 1);
+  landmark('Monument', -30, -48, 0.6, 1, 'breakable');
   for (const [x, z] of [[8, 6], [-8, 6], [8, -10], [-8, -10]] as const) {
     inst.place('Lamp_Gothic', x, heightAt(x, z), z, 0);
     physics.addStaticCylinder(x, heightAt(x, z) + 1.5, z, 1.5, 0.15);
@@ -315,5 +330,5 @@ export function buildTown(kit: Kit, terrain: Terrain, physics: Physics): Town {
 
   group.add(inst.build());
   group.add(extras);
-  return { group, footprints, blocked };
+  return { group, footprints, blocked, buildings };
 }

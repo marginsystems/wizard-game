@@ -2,7 +2,7 @@ import { FilesetResolver, HandLandmarker, type NormalizedLandmark, type Landmark
 
 /**
  * Webcam hand tracking with MediaPipe's Hand Landmarker (21 landmarks per hand).
- * Runs on the GPU delegate in VIDEO mode, one hand. Landmarks are mirrored so
+ * Runs on the GPU delegate in VIDEO mode and follows only the right hand. Landmarks are mirrored so
  * they match what the player sees (a selfie view).
  */
 
@@ -26,11 +26,30 @@ export class HandTracker {
   private landmarker: HandLandmarker | null = null;
   private lastVideoTime = -1;
   private listeners: ((f: HandFrame | null) => void)[] = [];
+  /**
+   * MediaPipe's handedness label for the hand we follow. It labels hands as if
+   * the image were a mirrored selfie; we feed the raw (unmirrored) camera, so
+   * the player's real right hand comes back as "Left". J swaps it if a camera
+   * already mirrors its feed.
+   */
+  followLabel: 'Left' | 'Right' = 'Left';
+  /** Seen this frame but ignored (the other hand), for the overlay label. */
+  otherHandVisible = false;
 
   constructor() {
     this.video = document.createElement('video');
     this.video.playsInline = true;
     this.video.muted = true;
+    try {
+      const saved = localStorage.getItem('wizard.followLabel');
+      if (saved === 'Left' || saved === 'Right') this.followLabel = saved;
+    } catch { /* storage blocked: keep the default */ }
+  }
+
+  /** Follow the other hand instead (for cameras that mirror their own feed). */
+  swapHand(): void {
+    this.followLabel = this.followLabel === 'Left' ? 'Right' : 'Left';
+    try { localStorage.setItem('wizard.followLabel', this.followLabel); } catch { /* ignore */ }
   }
 
   onFrame(fn: (f: HandFrame | null) => void): void { this.listeners.push(fn); }
@@ -43,7 +62,7 @@ export class HandTracker {
     const options = (delegate: 'GPU' | 'CPU') => ({
       baseOptions: { modelAssetPath: MODEL_URL, delegate },
       runningMode: 'VIDEO' as const,
-      numHands: 1,
+      numHands: 2,
       minHandDetectionConfidence: 0.55,
       minHandPresenceConfidence: 0.5,
       minTrackingConfidence: 0.5,
@@ -70,8 +89,14 @@ export class HandTracker {
     this.lastVideoTime = this.video.currentTime;
     const now = performance.now();
     const res = this.landmarker.detectForVideo(this.video, now);
-    const img = res.landmarks[0] as NormalizedLandmark[] | undefined;
-    const wld = res.worldLandmarks[0] as Landmark[] | undefined;
+    // Only ever follow the player's casting (right) hand; the other one may be holding a mic.
+    let pick = -1;
+    for (let i = 0; i < res.handedness.length; i++) {
+      if (res.handedness[i]?.[0]?.categoryName === this.followLabel) { pick = i; break; }
+    }
+    this.otherHandVisible = res.landmarks.length > 0 && pick < 0;
+    const img = (pick >= 0 ? res.landmarks[pick] : undefined) as NormalizedLandmark[] | undefined;
+    const wld = (pick >= 0 ? res.worldLandmarks[pick] : undefined) as Landmark[] | undefined;
     if (!img || !wld) {
       this.latest = null;
       for (const l of this.listeners) l(null);

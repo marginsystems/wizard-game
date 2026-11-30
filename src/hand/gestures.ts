@@ -23,6 +23,8 @@ export interface GestureEvent {
   dir: { x: number; y: number };
   /** 0..1, how far past the threshold the motion was. */
   power: number;
+  /** Where the palm was when it fired, mirrored image coords (0..1, y down). */
+  at: { x: number; y: number };
 }
 
 export interface GestureState {
@@ -121,7 +123,7 @@ export class GestureRecognizer {
     const fire = (spell: SpellKind, over: number): GestureEvent => {
       st.armed = false;
       this.cooldownUntil = f.t + THRESHOLDS.cooldownMs;
-      return { spell, dir, power: Math.min(1, Math.max(0, over)) };
+      return { spell, dir, power: Math.min(1, Math.max(0, over)), at: { x: px, y: py } };
     };
     const held = st.heldPose;
     if (held === 'fist' && vy > THRESHOLDS.slamSpeed && vy > Math.abs(vx) * 0.8) return fire('meteor', (vy - THRESHOLDS.slamSpeed) / 10);

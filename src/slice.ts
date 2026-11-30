@@ -1,9 +1,13 @@
 import * as THREE from 'three';
 
 /**
- * Cuts meshes into pieces by planes. Each triangle goes to the side its
- * centroid is on, so pieces keep the object's real surface (no caps; the
- * materials of pieces are double-sided so the hollow inside reads as shadow).
+ * Cuts meshes exactly along planes. Triangles that cross the plane are clipped
+ * with every vertex attribute interpolated, so the cut lands on the plane, and
+ * each piece gets a cap over the cross-section of every solid it cut through
+ * (drawn with a glowing "fresh cut" material that cools down).
+ *
+ * All geometry here is non-indexed with plain Float32 attributes
+ * (position, normal, and uv / color when the source has them).
  */
 
 export interface Part {
@@ -12,74 +16,318 @@ export interface Part {
 }
 
 const ATTRS = ['position', 'normal', 'uv', 'color'] as const;
+type AttrName = (typeof ATTRS)[number];
+const SIZE: Record<AttrName, number> = { position: 3, normal: 3, uv: 2, color: 3 };
 
-/** Flatten an object's meshes into non-indexed parts in the object's local frame. */
-export function partsOf(root: THREE.Object3D): Part[] {
+/** Rewrite a geometry as non-indexed Float32 position/normal/uv/color (denormalising kit colours). */
+function plainGeometry(src: THREE.BufferGeometry): THREE.BufferGeometry {
+  let g = src.index ? src.toNonIndexed() : src;
+  if (!g.getAttribute('normal')) { if (g === src) g = src.clone(); g.computeVertexNormals(); }
+  const out = new THREE.BufferGeometry();
+  const n = g.getAttribute('position').count;
+  for (const name of ATTRS) {
+    const a = g.getAttribute(name) as THREE.BufferAttribute | THREE.InterleavedBufferAttribute | undefined;
+    if (!a) continue;
+    const size = SIZE[name];
+    const arr = new Float32Array(n * size);
+    for (let i = 0; i < n; i++) {
+      arr[i * size] = a.getX(i);
+      if (size > 1) arr[i * size + 1] = a.getY(i);
+      if (size > 2) arr[i * size + 2] = a.itemSize > 2 ? a.getZ(i) : 1;
+    }
+    out.setAttribute(name, new THREE.BufferAttribute(arr, size));
+  }
+  return out;
+}
+
+/** Flatten an object's meshes into plain parts in the object's local frame. */
+export function partsOf(root: THREE.Object3D, frame?: THREE.Matrix4): Part[] {
   root.updateMatrixWorld(true);
-  const inv = new THREE.Matrix4().copy(root.matrixWorld).invert();
+  const inv = frame ? frame.clone() : new THREE.Matrix4().copy(root.matrixWorld).invert();
   const parts: Part[] = [];
   root.traverse((o) => {
-    if (!(o instanceof THREE.Mesh)) return;
+    if (!(o instanceof THREE.Mesh) || o instanceof THREE.InstancedMesh) return;
     const m = new THREE.Matrix4().multiplyMatrices(inv, o.matrixWorld);
-    let g = (o.geometry as THREE.BufferGeometry).clone();
-    g.applyMatrix4(m);
-    if (g.index) g = g.toNonIndexed();
-    for (const name of Object.keys(g.attributes)) if (!(ATTRS as readonly string[]).includes(name)) g.deleteAttribute(name);
-    const mats = Array.isArray(o.material) ? o.material : [o.material];
-    if (mats.length === 1 || g.groups.length === 0) {
-      parts.push({ geometry: g, material: mats[0]! });
-      return;
-    }
-    for (const grp of g.groups) {
-      const sub = new THREE.BufferGeometry();
-      for (const name of Object.keys(g.attributes)) {
-        const a = g.getAttribute(name) as THREE.BufferAttribute;
-        sub.setAttribute(name, new THREE.BufferAttribute((a.array as Float32Array).slice(grp.start * a.itemSize, (grp.start + grp.count) * a.itemSize), a.itemSize, a.normalized));
-      }
-      parts.push({ geometry: sub, material: mats[grp.materialIndex ?? 0]! });
-    }
+    parts.push(...meshParts(o, m));
   });
   return parts;
 }
 
-function splitGeometry(g: THREE.BufferGeometry, plane: THREE.Plane): [THREE.BufferGeometry | null, THREE.BufferGeometry | null] {
-  const pos = g.getAttribute('position') as THREE.BufferAttribute;
-  const tri = pos.count / 3;
-  const sides = new Uint8Array(tri);
-  let nA = 0;
-  const c = new THREE.Vector3();
-  for (let t = 0; t < tri; t++) {
-    c.set(
-      (pos.getX(t * 3) + pos.getX(t * 3 + 1) + pos.getX(t * 3 + 2)) / 3,
-      (pos.getY(t * 3) + pos.getY(t * 3 + 1) + pos.getY(t * 3 + 2)) / 3,
-      (pos.getZ(t * 3) + pos.getZ(t * 3 + 1) + pos.getZ(t * 3 + 2)) / 3,
-    );
-    sides[t] = plane.distanceToPoint(c) >= 0 ? 1 : 0;
-    nA += sides[t]!;
-  }
-  const build = (want: number, count: number): THREE.BufferGeometry | null => {
-    if (count === 0) return null;
-    const out = new THREE.BufferGeometry();
+/** Plain parts of one mesh placed by a matrix (one part per material group). */
+export function meshParts(o: THREE.Mesh, matrix: THREE.Matrix4): Part[] {
+  const g = plainGeometry(o.geometry as THREE.BufferGeometry);
+  g.applyMatrix4(matrix);
+  const mats = Array.isArray(o.material) ? o.material : [o.material];
+  const groups = (o.geometry as THREE.BufferGeometry).groups;
+  if (mats.length === 1 || groups.length === 0) return [{ geometry: g, material: mats[0]! }];
+  const out: Part[] = [];
+  for (const grp of groups) {
+    const sub = new THREE.BufferGeometry();
     for (const name of Object.keys(g.attributes)) {
       const a = g.getAttribute(name) as THREE.BufferAttribute;
-      // Keep the source array type and normalisation: kit vertex colours are normalised uint16.
-      const src = a.array as Float32Array, size = a.itemSize * 3;
-      const dst = new (src.constructor as Float32ArrayConstructor)(count * size);
-      let k = 0;
-      for (let t = 0; t < tri; t++) if (sides[t] === want) { dst.set(src.subarray(t * size, t * size + size), k); k += size; }
-      out.setAttribute(name, new THREE.BufferAttribute(dst, a.itemSize, a.normalized));
+      sub.setAttribute(name, new THREE.BufferAttribute((a.array as Float32Array).slice(grp.start * a.itemSize, (grp.start + grp.count) * a.itemSize), a.itemSize));
     }
-    return out;
-  };
-  return [build(1, nA), build(0, tri - nA)];
+    out.push({ geometry: sub, material: mats[grp.materialIndex ?? 0]! });
+  }
+  return out;
 }
 
-export function splitParts(parts: Part[], plane: THREE.Plane): [Part[], Part[]] {
-  const a: Part[] = [], b: Part[] = [];
+/** Merge parts that share a material into one geometry each (fewer draw calls, fewer pieces to clip). */
+export function mergeByMaterial(parts: Part[]): Part[] {
+  const groups = new Map<THREE.Material, Part[]>();
   for (const p of parts) {
-    const [ga, gb] = splitGeometry(p.geometry, plane);
+    const l = groups.get(p.material);
+    if (l) l.push(p); else groups.set(p.material, [p]);
+  }
+  const out: Part[] = [];
+  for (const [material, list] of groups) {
+    const names = ATTRS.filter((n) => list.some((p) => p.geometry.getAttribute(n)));
+    let total = 0;
+    for (const p of list) total += p.geometry.getAttribute('position').count;
+    const g = new THREE.BufferGeometry();
+    for (const name of names) {
+      const size = SIZE[name];
+      const arr = new Float32Array(total * size);
+      let off = 0;
+      for (const p of list) {
+        const a = p.geometry.getAttribute(name) as THREE.BufferAttribute | undefined;
+        const n = p.geometry.getAttribute('position').count;
+        if (a) arr.set(a.array as Float32Array, off * size);
+        else if (name === 'color') arr.fill(1, off * size, (off + n) * size);
+        off += n;
+      }
+      g.setAttribute(name, new THREE.BufferAttribute(arr, size));
+    }
+    out.push({ geometry: g, material });
+  }
+  return out;
+}
+
+// ---- Cut material: the fresh cross-section glows hot, then cools ----
+
+const coolingCuts: { m: THREE.MeshStandardMaterial; t: number }[] = [];
+const restingCut = new THREE.MeshStandardMaterial({ color: 0x5b4a40, roughness: 0.95, side: THREE.DoubleSide });
+
+/** A material for the caps of one cut; it glows and cools over ~2 s. */
+export function freshCutMaterial(hot = new THREE.Color(1.0, 0.42, 0.12)): THREE.MeshStandardMaterial {
+  const m = new THREE.MeshStandardMaterial({ color: 0x5b4a40, roughness: 0.9, emissive: hot, emissiveIntensity: 2.4, side: THREE.DoubleSide });
+  coolingCuts.push({ m, t: 0 });
+  return m;
+}
+
+/** Cool every fresh cut down; call once per frame. */
+export function coolCuts(dt: number): void {
+  for (let i = coolingCuts.length - 1; i >= 0; i--) {
+    const c = coolingCuts[i]!;
+    c.t += dt;
+    const k = Math.exp(-c.t * 2.2);
+    c.m.emissiveIntensity = 2.4 * k;
+    if (k < 0.02) { c.m.emissiveIntensity = 0; coolingCuts.splice(i, 1); }
+  }
+}
+
+export function restingCutMaterial(): THREE.Material { return restingCut; }
+
+// ---- Exact clipping ----
+
+const EPS = 1e-5;
+
+/** Points where the plane crossed triangles, as segments (x0,y0,z0,x1,y1,z1 each). */
+type Segments = number[];
+
+interface Channel { name: AttrName; size: number; src: Float32Array; a: Float32Array; b: Float32Array }
+
+function clipGeometry(g: THREE.BufferGeometry, plane: THREE.Plane, segs: Segments): [THREE.BufferGeometry | null, THREE.BufferGeometry | null] {
+  const posArr = (g.getAttribute('position') as THREE.BufferAttribute).array as Float32Array;
+  const n = posArr.length / 3;
+  const nx = plane.normal.x, ny = plane.normal.y, nz = plane.normal.z, c = plane.constant;
+  const d = new Float32Array(n);
+  for (let i = 0; i < n; i++) d[i] = posArr[i * 3]! * nx + posArr[i * 3 + 1]! * ny + posArr[i * 3 + 2]! * nz + c;
+  // Pass 1: classify triangles (1 = A, 2 = B, 3 = both) and size the outputs.
+  const tri = n / 3;
+  const side = new Uint8Array(tri);
+  let capA = 0, capB = 0;
+  for (let t = 0; t < tri; t++) {
+    const d0 = d[t * 3]!, d1 = d[t * 3 + 1]!, d2 = d[t * 3 + 2]!;
+    const pos = d0 > EPS || d1 > EPS || d2 > EPS, neg = d0 < -EPS || d1 < -EPS || d2 < -EPS;
+    const sd = !neg ? 1 : !pos ? 2 : 3;
+    side[t] = sd;
+    if (sd === 1) capA += 3; else if (sd === 2) capB += 3; else { capA += 6; capB += 6; }
+  }
+  if (capB === 0) return [g, null];
+  if (capA === 0) return [null, g];
+  const chans: Channel[] = [];
+  for (const name of ATTRS) {
+    const at = g.getAttribute(name) as THREE.BufferAttribute | undefined;
+    if (!at) continue;
+    const size = SIZE[name];
+    chans.push({ name, size, src: at.array as Float32Array, a: new Float32Array(capA * size), b: new Float32Array(capB * size) });
+  }
+  let wA = 0, wB = 0;
+  // Runs of whole triangles on one side are copied in one go.
+  let runStart = 0, runSide = 0;
+  const flush = (end: number): void => {
+    if (runSide === 0 || end <= runStart) return;
+    const v0 = runStart * 3, v1 = end * 3;
+    for (const ch of chans) {
+      if (runSide === 1) ch.a.set(ch.src.subarray(v0 * ch.size, v1 * ch.size), wA * ch.size);
+      else ch.b.set(ch.src.subarray(v0 * ch.size, v1 * ch.size), wB * ch.size);
+    }
+    if (runSide === 1) wA += v1 - v0; else wB += v1 - v0;
+  };
+  // Scratch for one clipped triangle: up to 5 vertices (3 corners + 2 crossings).
+  const lv: Float32Array[] = chans.map((ch) => new Float32Array(5 * ch.size));
+  const polyA: number[] = [], polyB: number[] = [], cut: number[] = [];
+  const emit = (poly: number[], toA: boolean): void => {
+    for (let k = 1; k + 1 < poly.length; k++) {
+      const vs = [poly[0]!, poly[k]!, poly[k + 1]!];
+      for (const v of vs) {
+        chans.forEach((ch, ci) => {
+          const dst = toA ? ch.a : ch.b, at = (toA ? wA : wB) * ch.size, s = lv[ci]!;
+          for (let q = 0; q < ch.size; q++) dst[at + q] = s[v * ch.size + q]!;
+        });
+        if (toA) wA++; else wB++;
+      }
+    }
+  };
+  for (let t = 0; t < tri; t++) {
+    const sd = side[t]!;
+    if (sd !== 3) {
+      if (sd !== runSide) { flush(t); runStart = t; runSide = sd; }
+      continue;
+    }
+    flush(t); runSide = 0; runStart = t + 1;
+    let count = 0;
+    polyA.length = 0; polyB.length = 0; cut.length = 0;
+    for (let e = 0; e < 3; e++) {
+      const i = t * 3 + e, j = t * 3 + ((e + 1) % 3);
+      const di = d[i]!, dj = d[j]!;
+      chans.forEach((ch, ci) => { const s = lv[ci]!; for (let q = 0; q < ch.size; q++) s[count * ch.size + q] = ch.src[i * ch.size + q]!; });
+      const vi = count++;
+      if (di >= -EPS) polyA.push(vi);
+      if (di <= EPS) polyB.push(vi);
+      if (Math.abs(di) <= EPS) cut.push(vi);
+      if ((di > EPS && dj < -EPS) || (di < -EPS && dj > EPS)) {
+        const k = di / (di - dj);
+        chans.forEach((ch, ci) => {
+          const s = lv[ci]!;
+          for (let q = 0; q < ch.size; q++) { const x = ch.src[i * ch.size + q]!; s[count * ch.size + q] = x + (ch.src[j * ch.size + q]! - x) * k; }
+        });
+        const vx = count++;
+        polyA.push(vx); polyB.push(vx); cut.push(vx);
+      }
+    }
+    emit(polyA, true);
+    emit(polyB, false);
+    if (cut.length >= 2) {
+      const p = lv[0]!, a = cut[0]!, b = cut[1]!;
+      segs.push(p[a * 3]!, p[a * 3 + 1]!, p[a * 3 + 2]!, p[b * 3]!, p[b * 3 + 1]!, p[b * 3 + 2]!);
+    }
+  }
+  flush(tri);
+  const build = (toA: boolean): THREE.BufferGeometry | null => {
+    const count = toA ? wA : wB;
+    if (count === 0) return null;
+    const out = new THREE.BufferGeometry();
+    for (const ch of chans) out.setAttribute(ch.name, new THREE.BufferAttribute((toA ? ch.a : ch.b).slice(0, count * ch.size), ch.size));
+    return out;
+  };
+  return [build(true), build(false)];
+}
+
+/** Caps over each connected loop of cut segments (convex hull per loop). */
+function capGeometries(segs: Segments, plane: THREE.Plane): [THREE.BufferGeometry | null, THREE.BufferGeometry | null] {
+  const nSeg = segs.length / 6;
+  if (nSeg === 0) return [null, null];
+  const Q = 200; // 5 mm weld grid
+  const keyOf = (i: number): string => `${Math.round(segs[i]! * Q)},${Math.round(segs[i + 1]! * Q)},${Math.round(segs[i + 2]! * Q)}`;
+  const ids = new Map<string, number>();
+  const parent: number[] = [];
+  const pts: number[] = [];
+  const idOf = (i: number): number => {
+    const k = keyOf(i);
+    let id = ids.get(k);
+    if (id === undefined) { id = parent.length; ids.set(k, id); parent.push(id); pts.push(segs[i]!, segs[i + 1]!, segs[i + 2]!); }
+    return id;
+  };
+  const find = (x: number): number => { while (parent[x] !== x) { parent[x] = parent[parent[x]!]!; x = parent[x]!; } return x; };
+  for (let s = 0; s < nSeg; s++) {
+    const a = find(idOf(s * 6)), b = find(idOf(s * 6 + 3));
+    if (a !== b) parent[a] = b;
+  }
+  const comps = new Map<number, number[]>();
+  for (let i = 0; i < parent.length; i++) {
+    const r = find(i);
+    const l = comps.get(r);
+    if (l) l.push(i); else comps.set(r, [i]);
+  }
+  const n = plane.normal;
+  const u = new THREE.Vector3(), v = new THREE.Vector3();
+  u.copy(Math.abs(n.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0)).cross(n).normalize();
+  v.crossVectors(n, u);
+  const posA: number[] = [], posB: number[] = [], uvs: number[] = [];
+  const p = new THREE.Vector3();
+  for (const list of comps.values()) {
+    if (list.length < 3) continue;
+    const pts2 = list.map((i) => {
+      p.set(pts[i * 3]!, pts[i * 3 + 1]!, pts[i * 3 + 2]!);
+      return { x: p.dot(u), y: p.dot(v), i };
+    });
+    const hull = convexHull2(pts2);
+    if (hull.length < 3) continue;
+    let area = 0;
+    for (let k = 0; k < hull.length; k++) { const a = hull[k]!, b = hull[(k + 1) % hull.length]!; area += a.x * b.y - b.x * a.y; }
+    if (Math.abs(area) * 0.5 < 4e-4) continue;
+    for (let k = 1; k + 1 < hull.length; k++) {
+      const tri = [hull[0]!, hull[k]!, hull[k + 1]!];
+      // Hull is counter-clockwise around +n: that faces piece B (the negative side) outward.
+      for (const q of tri) posB.push(pts[q.i * 3]!, pts[q.i * 3 + 1]!, pts[q.i * 3 + 2]!);
+      for (const q of [tri[0]!, tri[2]!, tri[1]!]) { posA.push(pts[q.i * 3]!, pts[q.i * 3 + 1]!, pts[q.i * 3 + 2]!); }
+      for (const q of tri) uvs.push(q.x / 1.75, q.y / 1.75);
+    }
+  }
+  if (posA.length === 0) return [null, null];
+  const make = (pos: number[], normal: THREE.Vector3): THREE.BufferGeometry => {
+    const g = new THREE.BufferGeometry();
+    const count = pos.length / 3;
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
+    const nrm = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) { nrm[i * 3] = normal.x; nrm[i * 3 + 1] = normal.y; nrm[i * 3 + 2] = normal.z; }
+    g.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
+    g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(uvs), 2));
+    return g;
+  };
+  return [make(posA, n.clone().negate()), make(posB, n.clone())];
+}
+
+function convexHull2<T extends { x: number; y: number }>(points: T[]): T[] {
+  const p = [...points].sort((a, b) => a.x - b.x || a.y - b.y);
+  if (p.length < 3) return p;
+  const cross = (o: T, a: T, b: T): number => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  const lower: T[] = [], upper: T[] = [];
+  for (const q of p) { while (lower.length >= 2 && cross(lower[lower.length - 2]!, lower[lower.length - 1]!, q) <= 1e-9) lower.pop(); lower.push(q); }
+  for (let i = p.length - 1; i >= 0; i--) { const q = p[i]!; while (upper.length >= 2 && cross(upper[upper.length - 2]!, upper[upper.length - 1]!, q) <= 1e-9) upper.pop(); upper.push(q); }
+  upper.pop(); lower.pop();
+  return lower.concat(upper);
+}
+
+/**
+ * Split parts by a plane. The first result is the side the normal points to.
+ * Caps use `cap` (pass null for none).
+ */
+export function splitParts(parts: Part[], plane: THREE.Plane, cap: THREE.Material | null = restingCut): [Part[], Part[]] {
+  const a: Part[] = [], b: Part[] = [];
+  const segs: Segments = [];
+  for (const p of parts) {
+    // Caps are flat; their own cut edges add nothing new to the next cap.
+    const [ga, gb] = clipGeometry(p.geometry, plane, p.material === cap || p.material === restingCut || coolingCuts.some((c) => c.m === p.material) ? [] : segs);
     if (ga) a.push({ geometry: ga, material: p.material });
     if (gb) b.push({ geometry: gb, material: p.material });
+  }
+  if (cap && a.length && b.length) {
+    const [ca, cb] = capGeometries(segs, plane);
+    if (ca) a.push({ geometry: ca, material: cap });
+    if (cb) b.push({ geometry: cb, material: cap });
   }
   return [a, b];
 }
@@ -92,44 +340,77 @@ export function centroidOf(parts: Part[]): THREE.Vector3 {
   const c = new THREE.Vector3();
   let n = 0;
   for (const p of parts) {
-    const pos = p.geometry.getAttribute('position') as THREE.BufferAttribute;
-    for (let i = 0; i < pos.count; i++) { c.x += pos.getX(i); c.y += pos.getY(i); c.z += pos.getZ(i); }
-    n += pos.count;
+    const pos = p.geometry.getAttribute('position').array as Float32Array;
+    for (let i = 0; i < pos.length; i += 3) { c.x += pos[i]!; c.y += pos[i + 1]!; c.z += pos[i + 2]!; }
+    n += pos.length / 3;
   }
   return n ? c.divideScalar(n) : c;
 }
 
-/** Split into roughly `count` shards with random planes through each piece's centre. */
-export function shatterParts(parts: Part[], count: number, bias?: THREE.Vector3): Part[][] {
-  const pieces: Part[][] = [parts];
-  let guard = 0;
-  while (pieces.length < count && guard++ < count * 4) {
-    pieces.sort((x, y) => vertexCount(y) - vertexCount(x));
-    const big = pieces[0]!;
-    if (vertexCount(big) < 24) break;
-    const centre = centroidOf(big);
-    const normal = new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize();
-    if (bias && Math.random() < 0.5) normal.lerp(bias, 0.6).normalize();
-    const jitter = new THREE.Vector3((Math.random() - 0.5) * 0.15, (Math.random() - 0.5) * 0.15, (Math.random() - 0.5) * 0.15);
-    const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(normal, centre.add(jitter));
-    const [a, b] = splitParts(big, plane);
-    if (vertexCount(a) < 9 || vertexCount(b) < 9) continue;
-    pieces.shift();
-    pieces.push(a, b);
+export function boundsOf(parts: Part[], out = new THREE.Box3()): THREE.Box3 {
+  out.makeEmpty();
+  const v = new THREE.Vector3();
+  for (const p of parts) {
+    const pos = p.geometry.getAttribute('position').array as Float32Array;
+    for (let i = 0; i < pos.length; i += 3) out.expandByPoint(v.set(pos[i]!, pos[i + 1]!, pos[i + 2]!));
   }
-  return pieces;
+  return out;
 }
 
-/** Hull points for a physics collider, subsampled. */
-export function hullPoints(parts: Part[], max = 48): Float32Array {
+/** Split into roughly `count` pieces with planes through each piece's middle. */
+export function shatterParts(parts: Part[], count: number, bias?: THREE.Vector3, cap: THREE.Material | null = restingCut): Part[][] {
+  const pieces: { parts: Part[]; box: THREE.Box3; size: number }[] = [];
+  const add = (ps: Part[]): void => { const box = boundsOf(ps); pieces.push({ parts: ps, box, size: box.getSize(tmpV).lengthSq() }); };
+  add(parts);
+  let guard = 0;
+  while (pieces.length < count && guard++ < count * 4) {
+    pieces.sort((x, y) => y.size - x.size);
+    const big = pieces[0]!;
+    if (vertexCount(big.parts) < 24) break;
+    const centre = big.box.getCenter(new THREE.Vector3());
+    const size = big.box.getSize(new THREE.Vector3());
+    // Cut across the longest axis more often, so pieces come out chunky rather than as slivers.
+    const normal = new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize();
+    normal.x *= 0.4 + size.x; normal.y *= 0.4 + size.y; normal.z *= 0.4 + size.z;
+    normal.normalize();
+    if (bias && Math.random() < 0.5) normal.lerp(bias, 0.6).normalize();
+    const jitter = size.clone().multiplyScalar(0.25).multiply(new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5));
+    const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(normal, centre.add(jitter));
+    const [a, b] = splitParts(big.parts, plane, cap);
+    if (vertexCount(a) < 9 || vertexCount(b) < 9) continue;
+    pieces.shift();
+    add(a); add(b);
+  }
+  return pieces.map((p) => p.parts);
+}
+const tmpV = new THREE.Vector3();
+
+const HULL_DIRS: THREE.Vector3[] = (() => {
+  const dirs: THREE.Vector3[] = [];
+  for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) for (let z = -1; z <= 1; z++) if (x || y || z) dirs.push(new THREE.Vector3(x, y, z).normalize());
+  return dirs;
+})();
+
+/** Points for a convex hull collider: the extreme vertex in 26 directions plus an even sample. */
+export function hullPoints(parts: Part[], max = 64): Float32Array {
+  const best = HULL_DIRS.map(() => ({ d: -Infinity, x: 0, y: 0, z: 0 }));
   const pts: number[] = [];
   const total = vertexCount(parts);
   const stride = Math.max(1, Math.floor(total / max));
   let i = 0;
   for (const p of parts) {
-    const pos = p.geometry.getAttribute('position') as THREE.BufferAttribute;
-    for (let k = 0; k < pos.count; k++, i++) if (i % stride === 0) pts.push(pos.getX(k), pos.getY(k), pos.getZ(k));
+    const pos = p.geometry.getAttribute('position').array as Float32Array;
+    for (let k = 0; k < pos.length; k += 3, i++) {
+      const x = pos[k]!, y = pos[k + 1]!, z = pos[k + 2]!;
+      for (let j = 0; j < HULL_DIRS.length; j++) {
+        const dir = HULL_DIRS[j]!, d = x * dir.x + y * dir.y + z * dir.z;
+        const b = best[j]!;
+        if (d > b.d) { b.d = d; b.x = x; b.y = y; b.z = z; }
+      }
+      if (i % stride === 0) pts.push(x, y, z);
+    }
   }
+  for (const b of best) if (b.d > -Infinity) pts.push(b.x, b.y, b.z);
   return new Float32Array(pts);
 }
 
@@ -139,6 +420,7 @@ export function translateParts(parts: Part[], by: THREE.Vector3): void {
 
 const doubleSided = new Map<string, THREE.Material>();
 export function shardMaterial(m: THREE.Material): THREE.Material {
+  if (m.side === THREE.DoubleSide) return m;
   let d = doubleSided.get(m.uuid);
   if (!d) {
     d = m.clone();
