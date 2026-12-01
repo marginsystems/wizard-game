@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { Physics, RAPIER } from './physics.ts';
 import { buildTerrain, commitGrass, heightAt, STREAM_HALF_WIDTH, streamInfo } from './world/terrain.ts';
 import { Ground } from './world/ground.ts';
-import { setupSky, type SkyMood } from './world/sky.ts';
+import { setupSky, type PlanetId, type SkyMood } from './world/sky.ts';
 import { loadKits, loadTrimAtlas } from './world/kit.ts';
 import { buildTown } from './world/town.ts';
 import { createFieldUniforms, createMeadow } from './world/grass.ts';
@@ -43,7 +43,7 @@ async function main(): Promise<void> {
 
   const canvas = $<HTMLCanvasElement>('game');
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
-  const MAX_DPR = Math.min(devicePixelRatio, 1.5);
+  const MAX_DPR = Math.min(devicePixelRatio, 1.25);
   renderer.setPixelRatio(MAX_DPR);
   renderer.setSize(innerWidth, innerHeight);
   renderer.shadowMap.enabled = true;
@@ -93,7 +93,8 @@ async function main(): Promise<void> {
   field.uSunColour.value.copy(lighting.sun.color).multiplyScalar(lighting.sun.intensity / Math.PI);
   field.uSkyColour.value.copy(lighting.hemi.color).multiplyScalar(lighting.hemi.intensity / Math.PI);
   field.uGroundColour.value.copy(lighting.hemi.groundColor).multiplyScalar(lighting.hemi.intensity / Math.PI);
-  scene.add(createMeadow(terrain.heightTexture, field));
+  const meadow = createMeadow(terrain.heightTexture, field);
+  scene.add(meadow.group);
   const stream = createStream(lighting.sunDir, field.uSunColour.value);
   scene.add(stream.mesh);
   const life = new ValleyLife();
@@ -130,6 +131,53 @@ async function main(): Promise<void> {
   creatures.onEvent = (ev) => hud.banner(ev.banner, ev.colour);
   creatures.onPlayerLaunch = (vel, feather) => player.launch(vel, feather);
   creatures.onCrystalNova = (at) => spells.arcaneNova(at);
+
+  // ---- Interplanetary Black Hole Warp (3 distinct worlds!) -----------------
+  const PLANET_ORDER: PlanetId[] = ['meadow', 'mars', 'aether'];
+  const PLANET_META: Record<PlanetId, { name: string; grav: string; gravityScale: number; colour: string; terrainTint: number; banner: string }> = {
+    meadow: { name: 'VERDANT MEADOW', grav: '1.0G', gravityScale: 1.0, colour: '#7ce8a0', terrainTint: 0xffffff, banner: 'VERDANT MEADOW 🌿' },
+    mars:   { name: 'CRIMSON ARES',   grav: '0.68G', gravityScale: 0.68, colour: '#ff8a48', terrainTint: 0xe68862, banner: 'CRIMSON ARES 🪐' },
+    aether: { name: 'AETHERIA PRIME', grav: '0.56G', gravityScale: 0.56, colour: '#78f2ff', terrainTint: 0x6280c8, banner: 'AETHERIA PRIME ✨' },
+  };
+  let warping = false;
+  const terrainMat = terrain.mesh.material as THREE.MeshStandardMaterial;
+  const applyPlanet = (p: PlanetId, restoreWorld = true): void => {
+    const meta = PLANET_META[p];
+    lighting.setPlanet(p);
+    meadow.setPlanet(p);
+    life.setPlanet(p);
+    creatures.setPlanet(p);
+    terrainMat.color.setHex(meta.terrainTint);
+    player.gravityScale = meta.gravityScale;
+    hud.setPlanet(meta.name, meta.grav, meta.colour);
+    if (restoreWorld) {
+      ground.reset();
+      props.resetAll();
+      chunks.rebuild();
+      windmillShattered = false;
+    }
+  };
+  const warpToNextPlanet = (swallowed = 4): void => {
+    if (warping) return;
+    warping = true;
+    const next = PLANET_ORDER[(PLANET_ORDER.indexOf(lighting.planet) + 1) % PLANET_ORDER.length]!;
+    sfx.planetWarp();
+    fx.setWarp(1);
+    fx.punch(1.1, 1.4, 0.24, 0.42, 0xd8a8ff);
+    fx.fogBurst(0.02, 0x48208a, 0.72);
+    setTimeout(() => {
+      applyPlanet(next, true);
+      const fwd = camera.getWorldDirection(new THREE.Vector3()).setY(0).normalize();
+      spells.spawnExitPortal(player.position, fwd, swallowed);
+      player.launch(fwd.clone().multiplyScalar(6.5).add(new THREE.Vector3(0, 7.5, 0)), 2.8);
+      hud.banner(PLANET_META[next].banner, PLANET_META[next].colour);
+    }, 360);
+    setTimeout(() => {
+      fx.setWarp(0);
+      warping = false;
+    }, 580);
+  };
+  spells.onBlackHoleWarp = (_pos, swallowed) => warpToNextPlanet(swallowed);
   const input = new Input(canvas);
   const tracker = new HandTracker();
   const gestures = new GestureRecognizer();
@@ -314,6 +362,8 @@ async function main(): Promise<void> {
     gesture: (k: SpellKind) => playGesture(k, (f) => tracker.inject(f)),
     toggleView: () => player.toggleView(),
     setMood: (m: SkyMood) => { lighting.setMood(m); syncMoodPills(m); },
+    setPlanet: (p: PlanetId) => applyPlanet(p, true),
+    warp: () => warpToNextPlanet(5),
     player, camera, props, chunks, spells, ground, gestures, renderer, scene, post, fx, creatures, lighting,
     slash: (x: number, y: number, dx: number, dy: number) => cast('cleave', { x: dx, y: dy }, 0.6, { x, y }),
     look: (yaw: number, pitch: number) => { player.yaw = yaw; player.pitch = pitch; },
@@ -358,6 +408,7 @@ async function main(): Promise<void> {
     meteor: new THREE.Color(4.0, 2.2, 0.45),
     zenith: new THREE.Color(5.0, 3.4, 0.6),
     bolt: new THREE.Color(1.1, 2.8, 5.5),
+    blackhole: new THREE.Color(2.8, 1.0, 5.2),
   };
   // Adaptive resolution: if frames run long for a second, render fewer pixels; recover when there is headroom.
   let dpr = MAX_DPR, slowFor = 0, fastFor = 0;
@@ -379,6 +430,7 @@ async function main(): Promise<void> {
     meteor: 'Fist · Slam Down',
     zenith: 'Peace · Charging Zenith',
     bolt: 'Horns · Flick Lightning',
+    blackhole: 'Thumbs Up · Open Black Hole',
   };
   const frame = (): void => {
     const tMs = performance.now();
@@ -428,7 +480,8 @@ async function main(): Promise<void> {
       }
       const keyed: [string, SpellKind][] = [
         ['Digit1', 'cleave'], ['Digit2', 'fireball'], ['Digit3', 'push'],
-        ['Digit4', 'meteor'], ['Digit6', 'bolt'], ['KeyE', 'push'], ['KeyQ', 'meteor'], ['KeyG', 'bolt'],
+        ['Digit4', 'meteor'], ['Digit6', 'bolt'], ['Digit7', 'blackhole'],
+        ['KeyE', 'push'], ['KeyQ', 'meteor'], ['KeyG', 'bolt'], ['KeyB', 'blackhole'],
       ];
       for (const [code, k] of keyed) if (input.wasPressed(code)) cast(k, { x: Math.random() < 0.5 ? 1 : -1, y: (Math.random() - 0.5) * 0.8 }, 0.55);
 
@@ -525,6 +578,7 @@ async function main(): Promise<void> {
       camera.quaternion.slerp(menuCamQuat, b);
       if (menuCamBlend > 0.5) player.root.visible = true;
     }
+    lighting.setEventFog(fx.fogBoost, fx.fogTint, fx.fogBlend);
     lighting.follow(player.position);
     lighting.tick(camera, dt);
     // Keep grass & stream lighting synchronized live with Sunset / Twilight sky shifts!
@@ -569,10 +623,11 @@ async function main(): Promise<void> {
         }
       }
     }
-    const nightFactor = lighting.mood === 'twilight' ? 1 : lighting.mood === 'sunset' ? 0.5 : 0;
+    const nightFactor = lighting.planet === 'aether' || lighting.mood === 'twilight' ? 1 : lighting.planet === 'mars' || lighting.mood === 'sunset' ? 0.55 : 0;
     town.updateAmbience(now, nightFactor, chunks.hasIntact('stone tower'));
     life.update(gdt);
-    creatures.update(gdt, player.position, player.horizSpeed());
+    if (playing) spells.checkHoleWalkIn(player.position);
+    creatures.update(gdt, player.position, player.horizSpeed(), spells.blackHolePos());
 
     // Stream wading splashes OR meadow sprint footstep dust!
     const inStream = streamInfo(player.position.x, player.position.z).d < STREAM_HALF_WIDTH + 0.3;

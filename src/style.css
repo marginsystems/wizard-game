@@ -51,19 +51,43 @@ html, body {
 
 .spell {
   position: relative;
-  width: 62px;
-  height: 62px;
+  width: 58px;
+  height: 58px;
   border-radius: 50%;
-  background: radial-gradient(circle at 35% 28%, rgba(44, 34, 76, 0.72), rgba(14, 10, 28, 0.78));
-  border: 2px solid rgba(255, 232, 184, 0.32);
-  box-shadow: 0 4px 16px rgba(6, 4, 16, 0.45), inset 0 0 12px rgba(255, 255, 255, 0.06);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  background: radial-gradient(circle at 30% 22%, rgba(255, 255, 255, 0.20), rgba(36, 28, 66, 0.44) 48%, rgba(12, 9, 26, 0.68));
+  border: 1.5px solid rgba(255, 245, 224, 0.34);
+  box-shadow: 0 8px 24px rgba(6, 4, 16, 0.42), inset 0 1px 1px rgba(255, 255, 255, 0.38), inset 0 -6px 14px rgba(0, 0, 0, 0.25);
+  backdrop-filter: blur(18px) saturate(1.75);
+  -webkit-backdrop-filter: blur(18px) saturate(1.75);
   display: grid;
   place-items: center;
   overflow: visible;
   transition: transform var(--spring-dur) var(--spring), border-color 260ms ease, box-shadow 260ms ease;
 }
+
+#planet-pill {
+  position: absolute;
+  top: 102px;
+  left: 18px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 13px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.14), rgba(16, 12, 34, 0.56));
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow: 0 6px 20px rgba(4, 2, 14, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.32);
+  backdrop-filter: blur(18px) saturate(1.75);
+  -webkit-backdrop-filter: blur(18px) saturate(1.75);
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  transition: transform var(--spring-dur) var(--spring);
+}
+#planet-pill.pop { transform: scale(1.12); }
+#planet-pill i { display: block; width: 7px; height: 7px; border-radius: 50%; }
+#planet-pill b { font-weight: 800; color: #fff; }
+#planet-pill span { color: rgba(244, 239, 255, 0.68); font-weight: 700; }
 
 .spell .ring {
   position: absolute;
@@ -169,7 +193,7 @@ html, body {
 
 #boss-bar {
   position: absolute;
-  top: 20px;
+  top: 58px;
   left: 50%;
   transform: translateX(-50%) translateY(-18px) scale(0.95);
   display: flex;
@@ -177,12 +201,12 @@ html, body {
   align-items: center;
   gap: 6px;
   padding: 8px 18px 10px;
-  border-radius: 14px;
-  background: rgba(16, 11, 28, 0.68);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border: 1px solid rgba(255, 174, 66, 0.42);
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45), 0 0 24px rgba(255, 130, 36, 0.16);
+  border-radius: 16px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.14), rgba(16, 11, 28, 0.62));
+  backdrop-filter: blur(18px) saturate(1.75);
+  -webkit-backdrop-filter: blur(18px) saturate(1.75);
+  border: 1px solid rgba(255, 188, 92, 0.42);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 0 24px rgba(255, 130, 36, 0.16);
   opacity: 0;
   transition: opacity 320ms ease, transform var(--spring-dur) var(--spring);
 }

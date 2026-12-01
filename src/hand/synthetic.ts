@@ -11,7 +11,9 @@ type P3 = { x: number; y: number; z: number };
 function handWorld(pose: Pose): P3[] {
   const out: P3[] = Array.from({ length: 21 }, () => ({ x: 0, y: 0, z: 0 }));
   out[0] = { x: 0, y: 0.05, z: 0 };
-  const thumb = [[0.03, 0.03], [0.05, 0.01], [0.065, -0.01], [0.075, -0.025]];
+  const thumb = pose === 'thumb'
+    ? [[0.03, 0.01], [0.055, -0.025], [0.075, -0.06], [0.095, -0.095]]
+    : [[0.03, 0.03], [0.05, 0.01], [0.065, -0.01], [0.075, -0.025]];
   thumb.forEach(([x, y], i) => { out[1 + i] = { x: x!, y: y!, z: -0.01 }; });
   const bases = [0.03, 0.008, -0.014, -0.034];
   bases.forEach((bx, f) => {
@@ -50,6 +52,7 @@ const SCRIPT: Record<SpellKind, { pose: Pose; move: (k: number) => { x: number; 
   meteor: { pose: 'fist', move: (k) => ({ x: 0.5, y: 0.3 + 0.4 * k, s: 1 }) },
   zenith: { pose: 'peace', move: (k) => ({ x: 0.5, y: 0.55 - 0.12 * k, s: 1 }), dur: 1650 },
   bolt: { pose: 'horns', move: (k) => ({ x: 0.5, y: 0.55 - 0.22 * k, s: 1 + 0.45 * k }) },
+  blackhole: { pose: 'thumb', move: (k) => ({ x: 0.5, y: 0.58 - 0.26 * k, s: 1 + 0.35 * k }) },
 };
 
 /** Plays a gesture into a sink over ~0.75 s (or ~1.65 s for Zenith) of real time. */

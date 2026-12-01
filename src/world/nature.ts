@@ -15,7 +15,7 @@ export type NatureKit = Map<string, THREE.Object3D>;
 export const natureTime = { value: 0 };
 
 const FOLIAGE = /Leaves|Leaf|Grass|Flowers|Bush/i;
-const CELL = 110;
+const CELL = 220;
 
 /** Bends foliage normals toward "out of the canopy centre" for a soft, rounded read. */
 function roundNormals(geo: THREE.BufferGeometry, amount: number): void {
@@ -41,8 +41,7 @@ function foliageMaterial(src: THREE.MeshStandardMaterial, tint: THREE.Color, swa
   const m = new THREE.MeshLambertMaterial({
     map: src.map,
     color: tint,
-    alphaTest: 0.38,
-    alphaToCoverage: true,
+    alphaTest: 0.44,
     side: THREE.DoubleSide,
   });
   m.emissive = tint.clone().multiplyScalar(0.014);

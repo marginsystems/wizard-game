@@ -17,6 +17,7 @@ export const POSE_COLOUR: Record<Pose, string> = {
   pinch: '#8fd8ff',
   peace: '#ffe066',
   horns: '#78d5ff',
+  thumb: '#c47dff',
   other: '#d9e6ff',
 };
 
@@ -27,6 +28,7 @@ const POSE_LABEL: Record<Pose, string> = {
   pinch: 'Pinch · Draw Cleave',
   peace: 'Peace · Charge Zenith',
   horns: 'Horns · Flick Lightning',
+  thumb: 'Thumbs Up · Black Hole',
   other: 'Hand tracked',
 };
 

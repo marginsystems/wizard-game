@@ -701,32 +701,27 @@ export function buildTown(kit: Kit, terrain: Terrain, physics: Physics): Town {
   flagMesh.castShadow = true;
   extras.add(flagMesh);
 
-  // Warm cozy village lantern glows (fade up in Sunset & glow golden in Twilight!).
+  // Warm cozy village lantern glows (emissive additive halos that fade up in Sunset/Twilight with ZERO PointLight shader cost!).
   const glowMat = new THREE.MeshBasicMaterial({
-    color: new THREE.Color(3.6, 2.2, 0.65),
+    color: new THREE.Color(4.2, 2.5, 0.72),
     transparent: true,
     opacity: 0,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
   });
-  const warmLights: { light: THREE.PointLight; baseInt: number }[] = [];
-  const lanternSpots: [number, number, number, number][] = [
-    [-9, 2.3, -9.5, 22],   // Cottage porch lantern
-    [11, 2.3, -23.5, 22],  // Second cottage porch lantern
-    [0, 2.2, -12, 16],     // Village well lantern glow
-    [-29, 3.4, 7.6, 20],   // Windmill doorway glow
-    [25, 2.4, -4, 18],     // Ancient ruins centerpiece glow
+  const lanternSpots: [number, number, number][] = [
+    [-9, 2.3, -9.5],   // Cottage porch lantern
+    [11, 2.3, -23.5],  // Second cottage porch lantern
+    [0, 2.2, -12],     // Village well lantern glow
+    [-29, 3.4, 7.6],   // Windmill doorway glow
+    [25, 2.4, -4],     // Ancient ruins centerpiece glow
   ];
   const haloGeo = new THREE.SphereGeometry(0.32, 10, 8);
-  for (const [lx, ly, lz, baseInt] of lanternSpots) {
+  for (const [lx, ly, lz] of lanternSpots) {
     const wy = heightAt(lx, lz) + ly;
     const halo = new THREE.Mesh(haloGeo, glowMat);
     halo.position.set(lx, wy, lz);
     extras.add(halo);
-    const pt = new THREE.PointLight(0xffb454, 0, 24, 1.5);
-    pt.position.set(lx, wy, lz);
-    extras.add(pt);
-    warmLights.push({ light: pt, baseInt });
   }
 
   // Iconic Small Magic-inspired landmarks: Ancient Stone Ruins Colonnade, Windmill, Monolith & Stone Bridge.
@@ -758,10 +753,7 @@ export function buildTown(kit: Kit, terrain: Terrain, physics: Physics): Town {
     // Smoothly warm up village lanterns & cozy window pools at Sunset / Twilight!
     curNight += (nightFactor - curNight) * 0.06;
     const flicker = 0.94 + Math.sin(t * 7.3) * 0.04 + Math.sin(t * 13.1) * 0.02;
-    glowMat.opacity = Math.max(0, Math.min(0.85, curNight * 0.72 * flicker));
-    for (const wl of warmLights) {
-      wl.light.intensity = curNight > 0.02 ? wl.baseInt * curNight * flicker : 0;
-    }
+    glowMat.opacity = Math.max(0, Math.min(0.92, curNight * 0.85 * flicker));
   };
 
   group.add(inst.build());

@@ -8,9 +8,10 @@ const ICONS: Record<SpellKind, string> = {
   meteor: '<svg viewBox="0 0 32 32" fill="currentColor"><circle cx="20" cy="20" r="6"/><path d="M4 4l11 11M9 3l8 8M3 9l8 8" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
   zenith: '<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="16" cy="16" r="6.5" fill="currentColor"/><path d="M16 2.5v4M16 25.5v4M2.5 16h4M25.5 16h4M6.5 6.5l2.8 2.8M22.7 22.7l2.8 2.8M25.5 6.5l-2.8 2.8M9.3 22.7l-2.8 2.8"/></svg>',
   bolt: '<svg viewBox="0 0 32 32" fill="currentColor"><path d="M18.5 2L7 17.5h7.5L12.5 30 25 14.5h-7.5L18.5 2z"/></svg>',
+  blackhole: '<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="16" cy="16" r="5" fill="#06020e" stroke="currentColor" stroke-width="2"/><ellipse cx="16" cy="16" rx="13" ry="5.5" transform="rotate(-24 16 16)"/><path d="M7 11c3-5 15-5 18 0" opacity=".65"/></svg>',
 };
 
-const ORDER: SpellKind[] = ['cleave', 'fireball', 'push', 'meteor', 'zenith', 'bolt'];
+const ORDER: SpellKind[] = ['cleave', 'fireball', 'push', 'meteor', 'zenith', 'bolt', 'blackhole'];
 const RING_CIRCUMFERENCE = 2 * Math.PI * 19;
 
 export class Hud {
@@ -23,6 +24,7 @@ export class Hud {
   private crosshair = document.getElementById('crosshair')!;
   private bossBar = document.getElementById('boss-bar')!;
   private bossPips = [...document.querySelectorAll<HTMLElement>('#boss-bar .boss-pips i')];
+  private planetPill = document.getElementById('planet-pill')!;
   private lastBossHp = -1;
   private chargeRing = document.getElementById('charge-ring')!;
   private chargeFill = this.chargeRing.querySelector<SVGCircleElement>('.fill')!;
@@ -115,6 +117,15 @@ export class Hud {
     this.castName.classList.add('show');
     clearTimeout(this.nameTimer);
     this.nameTimer = window.setTimeout(() => this.castName.classList.remove('show'), 1100);
+  }
+
+  /** Update the Liquid Glass planet indicator pill with an iOS-spring bounce! */
+  setPlanet(name: string, grav: string, colour: string): void {
+    this.planetPill.innerHTML = `<i style="background:${colour};box-shadow:0 0 10px ${colour}"></i><b>${name}</b><span>${grav}</span>`;
+    this.planetPill.classList.remove('pop');
+    void this.planetPill.offsetWidth;
+    this.planetPill.classList.add('pop');
+    setTimeout(() => this.planetPill.classList.remove('pop'), 420);
   }
 
   /** Update reactive crosshair tint/shape based on what the player is aiming at. */

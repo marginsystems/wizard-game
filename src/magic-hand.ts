@@ -18,6 +18,7 @@ const POSE_RGB: Record<Pose, THREE.Color> = {
   pinch: new THREE.Color(0.55, 1.8, 3.6),
   peace: new THREE.Color(3.8, 2.8, 0.45),
   horns: new THREE.Color(0.95, 2.3, 4.2),
+  thumb: new THREE.Color(2.6, 0.85, 4.6),
   other: new THREE.Color(1.6, 1.9, 2.8),
 };
 

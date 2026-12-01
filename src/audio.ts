@@ -545,6 +545,84 @@ export class Sfx {
     o.stop(t + 0.22);
   }
 
+  /** Deep resonant gravitational bass drop + cosmic ring when opening a Black Hole. */
+  blackHoleOpen(at?: THREE.Vector3): void {
+    this.play('chime', { rate: 0.62, gain: 0.9 });
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    const dg = this.distanceGain(at, 0.55);
+    const sub = this.ctx.createOscillator();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(140, t);
+    sub.frequency.exponentialRampToValueAtTime(38, t + 0.85);
+    const sg = this.ctx.createGain();
+    this.env(sg, t, 0.65 * dg, 0.04, 0.95);
+    sub.connect(sg).connect(this.sfxBus);
+    sub.start(t); sub.stop(t + 1.05);
+    // Ethereal swirling harmonics
+    for (const freq of [293.66, 440, 659.25]) {
+      const o = this.ctx.createOscillator();
+      o.type = 'triangle';
+      o.frequency.setValueAtTime(freq, t);
+      o.frequency.exponentialRampToValueAtTime(freq * 1.12, t + 0.9);
+      const g = this.ctx.createGain();
+      this.env(g, t, 0.11 * dg, 0.08, 0.88);
+      o.connect(g).connect(this.sfxBus);
+      o.start(t); o.stop(t + 1.0);
+    }
+  }
+
+  /** Relativistic interplanetary wormhole warp whoosh -> crystalline arrival bloom! */
+  planetWarp(): void {
+    this.play('forcePush', { gain: 0.9, rate: 0.85 });
+    this.play('chime', { rate: 1.35, gain: 1.0, delay: 0.35 });
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    // Reverse-sweep tunnel suction -> emergence boom
+    const sweep = this.ctx.createOscillator();
+    sweep.type = 'sawtooth';
+    sweep.frequency.setValueAtTime(120, t);
+    sweep.frequency.exponentialRampToValueAtTime(1250, t + 0.42);
+    sweep.frequency.exponentialRampToValueAtTime(220, t + 0.9);
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(420, t);
+    lp.frequency.exponentialRampToValueAtTime(3800, t + 0.42);
+    lp.frequency.exponentialRampToValueAtTime(800, t + 0.9);
+    const g = this.ctx.createGain();
+    this.env(g, t, 0.28, 0.12, 0.82);
+    sweep.connect(lp).connect(g).connect(this.sfxBus);
+    sweep.start(t); sweep.stop(t + 1.0);
+    // Shimmering arrival chord on the new planet!
+    [523.25, 783.99, 987.77, 1318.5].forEach((freq, i) => {
+      const o = this.ctx!.createOscillator();
+      o.type = 'sine';
+      o.frequency.value = freq;
+      const cg = this.ctx!.createGain();
+      this.env(cg, t + 0.38 + i * 0.055, 0.15, 0.02, 0.9);
+      o.connect(cg).connect(this.sfxBus);
+      o.start(t + 0.38 + i * 0.055);
+      o.stop(t + 1.45);
+    });
+  }
+
+  /** Squishy alien slime / cosmic jellyfish bloop! */
+  slimeBloop(at?: THREE.Vector3): void {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    const dg = this.distanceGain(at, 0.25);
+    const o = this.ctx.createOscillator();
+    o.type = 'sine';
+    const base = 240 + Math.random() * 140;
+    o.frequency.setValueAtTime(base, t);
+    o.frequency.exponentialRampToValueAtTime(base * 2.1, t + 0.09);
+    o.frequency.exponentialRampToValueAtTime(base * 1.4, t + 0.22);
+    const g = this.ctx.createGain();
+    this.env(g, t, 0.26 * dg, 0.008, 0.24);
+    o.connect(g).connect(this.sfxBus);
+    o.start(t); o.stop(t + 0.28);
+  }
+
   // ---- Destruction sounds ---------------------------------------------------
 
   /**

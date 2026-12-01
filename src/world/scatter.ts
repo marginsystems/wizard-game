@@ -94,8 +94,8 @@ export function scatterNature(kit: NatureKit, terrain: Terrain, physics: Physics
   ];
   HERO.forEach(([x, z, s], i) => tree(BROADLEAF[i % BROADLEAF.length]!, x, z, s, true));
 
-  // Meadow trees and the forest band.
-  for (let tries = 0; tries < 20000 && trees.length < 430; tries++) {
+  // Meadow trees and the forest band (lean outer forest count for locked 60 FPS!).
+  for (let tries = 0; tries < 14000 && trees.length < 245; tries++) {
     const x = (rand() - 0.5) * 420, z = (rand() - 0.5) * 420;
     const r = Math.hypot(x - HAMLET_X, z - HAMLET_Z);
     if (r < 26) continue;
@@ -156,28 +156,28 @@ export function scatterNature(kit: NatureKit, terrain: Terrain, physics: Physics
   }
 
   // Bushes, ferns and mushrooms around the trees and buildings.
-  for (const t of trees.slice(0, 260)) {
-    const n = rand() < 0.6 ? 1 + Math.floor(rand() * 3) : 0;
+  for (const t of trees.slice(0, 150)) {
+    const n = rand() < 0.55 ? 1 + Math.floor(rand() * 2) : 0;
     for (let i = 0; i < n; i++) {
       const a = rand() * Math.PI * 2, d = t.r * (0.5 + rand() * 0.7);
       const x = t.x + Math.cos(a) * d, z = t.z + Math.sin(a) * d;
       if (pathDistance(x, z) < 2 || streamInfo(x, z).d < STREAM_HALF_WIDTH + 0.8 || town.blocked(x, z, 0.5) || inViewCorridor(x, z)) continue;
       const k = rand();
       const kind = k < 0.45 ? (rand() < 0.4 ? 'Bush_Common_Flowers' : 'Bush_Common') : k < 0.85 ? pick(PLANTS) : 'Mushroom_Common';
-      inst.place(kind, x, heightAt(x, z) - 0.08, z, rand() * 6.28, kind.startsWith('Bush') ? 1 + rand() * 0.6 : 0.8 + rand() * 0.5, leafTint(), kind.startsWith('Bush'));
+      inst.place(kind, x, heightAt(x, z) - 0.08, z, rand() * 6.28, kind.startsWith('Bush') ? 1 + rand() * 0.6 : 0.8 + rand() * 0.5, leafTint(), false);
     }
   }
   for (const f of town.footprints.slice(0, 4)) {
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 4; i++) {
       const a = rand() * Math.PI * 2;
       const x = f.cx + Math.cos(a) * (f.hw + 0.8), z = f.cz + Math.sin(a) * (f.hd + 0.8);
       if (pathDistance(x, z) < 1.8 || town.blocked(x, z, 0.1)) continue;
-      inst.place(rand() < 0.5 ? 'Bush_Common_Flowers' : 'Bush_Common', x, heightAt(x, z) - 0.08, z, rand() * 6.28, 0.9 + rand() * 0.4, leafTint());
+      inst.place(rand() < 0.5 ? 'Bush_Common_Flowers' : 'Bush_Common', x, heightAt(x, z) - 0.08, z, rand() * 6.28, 0.9 + rand() * 0.4, leafTint(), false);
     }
   }
 
   // Flower clumps along the paths and dotted through the meadow near the spawn.
-  for (let i = 0; i < 900; i++) {
+  for (let i = 0; i < 380; i++) {
     const x = (rand() - 0.5) * 160, z = (rand() - 0.5) * 160 + 5;
     const pd = pathDistance(x, z);
     const nearPath = pd > 1.6 && pd < 3.6;
@@ -205,7 +205,7 @@ export function scatterNature(kit: NatureKit, terrain: Terrain, physics: Physics
   }
 
   // Pebbles and a few boulders along the stream banks.
-  for (let i = 0; i < 900; i++) {
+  for (let i = 0; i < 340; i++) {
     const x = (rand() - 0.5) * 300, z = (rand() - 0.5) * 260;
     const s = streamInfo(x, z);
     if (s.d < STREAM_HALF_WIDTH - 0.6 || s.d > STREAM_HALF_WIDTH + 1.6 || town.blocked(x, z, 0.3)) continue;

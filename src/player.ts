@@ -35,6 +35,7 @@ const SPELL_HEX: Record<SpellKind, number> = {
   meteor: 0xffb838,
   zenith: 0xffe44d,
   bolt: 0x8be4ff,
+  blackhole: 0xc26eff,
 };
 
 interface LocoPair { lower: THREE.AnimationAction; upper: THREE.AnimationAction; weight: number }
@@ -53,6 +54,8 @@ export class Player {
   /** 0 = third person, 1 = first person. */
   readonly view = new Spring(0, 120, 20);
   firstPerson = false;
+  /** Planetary gravity multiplier (1.0 Earth Meadow, 0.68 Mars, 0.56 Aetheria). */
+  gravityScale = 1.0;
 
   private model!: THREE.Object3D;
   private mixer!: THREE.AnimationMixer;
@@ -143,6 +146,7 @@ export class Player {
       meteor: 'Punch_Cross',
       zenith: 'Spell_Simple_Shoot',
       bolt: 'Spell_Simple_Shoot',
+      blackhole: 'Spell_Simple_Shoot',
     };
     for (const [k, name] of Object.entries(castClips) as [CastAnim, string][]) {
       const [, up] = split(clip(name));
@@ -353,7 +357,7 @@ export class Player {
       this.velocity.y = -2;
       if (input?.wasPressed('Space')) { this.velocity.y = JUMP; this.grounded = false; }
     } else {
-      const g = this.time < this.featherFallUntil ? GRAVITY * 0.34 : GRAVITY;
+      const g = (this.time < this.featherFallUntil ? GRAVITY * 0.34 : GRAVITY) * this.gravityScale;
       this.velocity.y = Math.max(this.time < this.featherFallUntil ? -7.5 : -45, this.velocity.y - g * dt);
     }
 

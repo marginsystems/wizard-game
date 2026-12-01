@@ -15,8 +15,8 @@ import type { HandFrame } from './tracker.ts';
  *   horns sign (index+pinky) flick -> Lightning (branching chain bolt!)
  */
 
-export type Pose = 'open' | 'fist' | 'point' | 'pinch' | 'peace' | 'horns' | 'other';
-export type SpellKind = 'cleave' | 'fireball' | 'push' | 'meteor' | 'zenith' | 'bolt';
+export type Pose = 'open' | 'fist' | 'point' | 'pinch' | 'peace' | 'horns' | 'thumb' | 'other';
+export type SpellKind = 'cleave' | 'fireball' | 'push' | 'meteor' | 'zenith' | 'bolt' | 'blackhole';
 
 export interface GestureEvent {
   spell: SpellKind;
@@ -141,7 +141,14 @@ export function classifyPose(w: P3[]): Pose {
 
   if (pinchRatio(w) < PINCH_ON && (middle || ring)) return 'pinch';
   if (count >= 4) return 'open';
-  if (count === 0) return 'fist';
+  if (count === 0) {
+    // Thumbs-up (thumb straight & raised high above curled index knuckle) -> Black Hole!
+    const palm = Math.max(0.02, d3(w[0]!, w[9]!));
+    const thumbReach = d3(w[4]!, w[5]!) / palm;
+    const thumbStraight = straightness(w[1]!, w[2]!, w[4]!);
+    if (thumbReach > 0.78 && thumbStraight > 0.65 && w[4]!.y < w[2]!.y - palm * 0.35) return 'thumb';
+    return 'fist';
+  }
   if (index && pinky && middleCurled && ringCurled) return 'horns';
   if (index && middle && ringCurled && pinkyCurled) return 'peace';
   if (index && !middle && ringCurled && pinkyCurled) return 'point';
@@ -155,6 +162,7 @@ function spellForPose(pose: Pose, drawing: boolean): SpellKind | null {
   if (pose === 'fist') return 'meteor';
   if (pose === 'peace') return 'zenith';
   if (pose === 'horns') return 'bolt';
+  if (pose === 'thumb') return 'blackhole';
   return null;
 }
 
@@ -317,6 +325,10 @@ export class GestureRecognizer {
     // Horns sign (index + pinky) + flick/thrust -> Arcane Lightning Bolt!
     if (held === 'horns' && (speed > 4.2 || growth > THRESHOLDS.pushGrowth * 0.68)) {
       return fire('bolt', Math.max((speed - 4.2) / 7, (growth - THRESHOLDS.pushGrowth * 0.68) / 2.8));
+    }
+    // Thumbs-up + flick/lift -> Black Hole Interplanetary Rift!
+    if (held === 'thumb' && (speed > 3.8 || growth > THRESHOLDS.pushGrowth * 0.65)) {
+      return fire('blackhole', Math.max((speed - 3.8) / 7, (growth - THRESHOLDS.pushGrowth * 0.65) / 2.5));
     }
     // Fast deliberate open-hand sideways slash -> quick Cleave
     if (held === 'open' && speed > THRESHOLDS.cleaveSpeed && Math.abs(vx) > Math.abs(vy) * 0.55) {

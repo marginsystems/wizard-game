@@ -8,15 +8,21 @@ import { fbm, mulberry32 } from '../util.ts';
  */
 
 export type SkyMood = 'meadow' | 'sunset' | 'twilight';
+export type PlanetId = 'meadow' | 'mars' | 'aether';
 
 export interface Lighting {
   sun: THREE.DirectionalLight;
   sunDir: THREE.Vector3;
   hemi: THREE.HemisphereLight;
   mood: SkyMood;
+  planet: PlanetId;
   /** Cycle Sunlit Meadow -> Golden Sunset -> Enchanted Twilight. */
   cycleMood(): SkyMood;
   setMood(m: SkyMood): void;
+  /** Switch planetary sky, cosmic horizon orb, fog & lighting! */
+  setPlanet(p: PlanetId): void;
+  /** Temporary atmospheric fog swell when dramatic spells or black holes fire. */
+  setEventFog(densityBoost: number, tint: THREE.Color, blend: number): void;
   /** Keeps the shadow frustum centred on the player. */
   follow(target: THREE.Vector3): void;
   /** Keeps the dome on the camera, drifts the clouds, and smoothly blends moods. */
@@ -196,21 +202,44 @@ export function setupSky(scene: THREE.Scene, renderer: THREE.WebGLRenderer): Lig
 
   const sun = new THREE.DirectionalLight(lin(1, 0.94, 0.81), 3.05);
   sun.castShadow = true;
-  sun.shadow.mapSize.set(4096, 4096);
+  sun.shadow.mapSize.set(2048, 2048);
   const cam = sun.shadow.camera;
-  cam.left = -70; cam.right = 70; cam.top = 70; cam.bottom = -70; cam.near = 1; cam.far = 320;
+  cam.left = -68; cam.right = 68; cam.top = 68; cam.bottom = -68; cam.near = 1; cam.far = 300;
   cam.updateProjectionMatrix();
-  sun.shadow.bias = -0.0005;
+  sun.shadow.bias = -0.0006;
   sun.shadow.normalBias = 0.05;
-  sun.shadow.radius = 3;
+  sun.shadow.radius = 2;
   sun.shadow.intensity = 0.75;
   scene.add(sun, sun.target);
 
-  const MOODS: Record<SkyMood, {
+  // Giant ringed cosmic gas planet looming in the sky when on Crimson Ares or Aetheria Prime!
+  const skyPlanet = new THREE.Group();
+  const orbMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.25, 0.65, 0.48), fog: false });
+  const orb = new THREE.Mesh(new THREE.SphereGeometry(56, 32, 24), orbMat);
+  const ringMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(1.6, 1.2, 0.85),
+    transparent: true,
+    opacity: 0.48,
+    side: THREE.DoubleSide,
+    fog: false,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const ringMesh = new THREE.Mesh(new THREE.RingGeometry(74, 118, 64), ringMat);
+  ringMesh.rotation.set(Math.PI * 0.435, 0.22, -0.26);
+  const moonMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.4, 1.6, 2.0), fog: false });
+  const moon = new THREE.Mesh(new THREE.SphereGeometry(12, 18, 12), moonMat);
+  moon.position.set(118, 36, -20);
+  skyPlanet.add(orb, ringMesh, moon);
+  skyPlanet.visible = false;
+  scene.add(skyPlanet);
+
+  type SkyCfg = {
     zenith: THREE.Color; mid: THREE.Color; haze: THREE.Color; sunTint: THREE.Color; mtnTint: THREE.Color;
     sunCol: THREE.Color; sunInt: number; hemiSky: THREE.Color; hemiGround: THREE.Color; hemiInt: number;
     sunElev: number; sunAz: number; stars: number; cloudBright: number; fogDensity: number;
-  }> = {
+  };
+  const MOODS: Record<SkyMood | 'mars' | 'aether', SkyCfg> = {
     meadow: {
       zenith: ZENITH, mid: MID, haze: HAZE, sunTint: new THREE.Color(1.0, 0.88, 0.62), mtnTint: new THREE.Color(1, 1, 1),
       sunCol: lin(1, 0.94, 0.81), sunInt: 3.05, hemiSky: lin(0.72, 0.85, 1), hemiGround: lin(0.41, 0.49, 0.34), hemiInt: 1.9,
@@ -223,30 +252,68 @@ export function setupSky(scene: THREE.Scene, renderer: THREE.WebGLRenderer): Lig
     },
     twilight: {
       zenith: lin(0.03, 0.04, 0.14), mid: lin(0.08, 0.11, 0.28), haze: lin(0.14, 0.16, 0.32), sunTint: new THREE.Color(0.62, 0.72, 1.1), mtnTint: lin(0.18, 0.21, 0.38),
-      sunCol: lin(0.62, 0.76, 1.0), sunInt: 1.35, hemiSky: lin(0.30, 0.38, 0.68), hemiGround: lin(0.12, 0.16, 0.20), hemiInt: 1.05,
+      sunCol: lin(0.62, 0.76, 1.0), sunInt: 1.45, hemiSky: lin(0.34, 0.42, 0.72), hemiGround: lin(0.18, 0.19, 0.22), hemiInt: 1.2,
       sunElev: 28, sunAz: 48, stars: 1.0, cloudBright: 0.18, fogDensity: 0.0068,
+    },
+    mars: {
+      zenith: lin(0.38, 0.13, 0.09), mid: lin(0.76, 0.34, 0.20), haze: lin(0.94, 0.56, 0.34), sunTint: new THREE.Color(1.4, 0.72, 0.34), mtnTint: lin(1.08, 0.52, 0.34),
+      sunCol: lin(1.0, 0.70, 0.44), sunInt: 3.1, hemiSky: lin(0.92, 0.52, 0.38), hemiGround: lin(0.48, 0.20, 0.12), hemiInt: 1.75,
+      sunElev: 24, sunAz: -42, stars: 0.35, cloudBright: 0.72, fogDensity: 0.0074,
+    },
+    aether: {
+      zenith: lin(0.04, 0.02, 0.16), mid: lin(0.16, 0.09, 0.38), haze: lin(0.24, 0.18, 0.48), sunTint: new THREE.Color(0.55, 1.15, 1.45), mtnTint: lin(0.32, 0.46, 0.74),
+      sunCol: lin(0.58, 0.92, 1.0), sunInt: 2.1, hemiSky: lin(0.46, 0.62, 1.0), hemiGround: lin(0.16, 0.28, 0.34), hemiInt: 1.55,
+      sunElev: 32, sunAz: 38, stars: 1.15, cloudBright: 0.36, fogDensity: 0.0078,
     },
   };
   const ORDER: SkyMood[] = ['meadow', 'sunset', 'twilight'];
   let currentMood: SkyMood = 'meadow';
+  let currentPlanet: PlanetId = 'meadow';
   const targetSunDir = sunDir.clone();
+  let eventFogBoost = 0;
+  let eventFogBlend = 0;
+  const eventFogTint = new THREE.Color(0.5, 0.4, 0.8);
+  const blendedFogCol = new THREE.Color();
 
-  const texel = 140 / 4096;
+  const activeCfg = (): SkyCfg => (currentPlanet === 'meadow' ? MOODS[currentMood] : MOODS[currentPlanet]);
+
+  const texel = 136 / 2048;
   let t = 0;
   const lighting: Lighting = {
     sun,
     sunDir,
     hemi,
     get mood() { return currentMood; },
+    get planet() { return currentPlanet; },
     setMood(m) {
       currentMood = m;
-      const cfg = MOODS[m];
+      const cfg = activeCfg();
       targetSunDir.setFromSphericalCoords(1, THREE.MathUtils.degToRad(90 - cfg.sunElev), THREE.MathUtils.degToRad(cfg.sunAz));
     },
     cycleMood() {
       const next = ORDER[(ORDER.indexOf(currentMood) + 1) % ORDER.length]!;
       this.setMood(next);
       return next;
+    },
+    setPlanet(p) {
+      currentPlanet = p;
+      const cfg = activeCfg();
+      targetSunDir.setFromSphericalCoords(1, THREE.MathUtils.degToRad(90 - cfg.sunElev), THREE.MathUtils.degToRad(cfg.sunAz));
+      skyPlanet.visible = p !== 'meadow';
+      if (p === 'mars') {
+        orbMat.color.setRGB(1.35, 0.56, 0.34);
+        ringMat.color.setRGB(1.65, 1.05, 0.62);
+        moonMat.color.setRGB(1.3, 0.95, 0.72);
+      } else if (p === 'aether') {
+        orbMat.color.setRGB(0.45, 0.85, 1.45);
+        ringMat.color.setRGB(1.55, 0.58, 1.85);
+        moonMat.color.setRGB(0.85, 1.65, 1.45);
+      }
+    },
+    setEventFog(densityBoost, tint, blend) {
+      eventFogBoost = densityBoost;
+      eventFogTint.copy(tint);
+      eventFogBlend = blend;
     },
     follow(target) {
       const x = Math.round(target.x / texel) * texel, z = Math.round(target.z / texel) * texel;
@@ -255,8 +322,8 @@ export function setupSky(scene: THREE.Scene, renderer: THREE.WebGLRenderer): Lig
     },
     tick(camera, dt) {
       t += dt;
-      const cfg = MOODS[currentMood];
-      const k = 1 - Math.exp(-3.2 * dt);
+      const cfg = activeCfg();
+      const k = 1 - Math.exp(-3.4 * dt);
       const u = sky.material.uniforms;
       (u['uZenith']!.value as THREE.Color).lerp(cfg.zenith, k);
       (u['uMid']!.value as THREE.Color).lerp(cfg.mid, k);
@@ -273,11 +340,17 @@ export function setupSky(scene: THREE.Scene, renderer: THREE.WebGLRenderer): Lig
       hemi.intensity += (cfg.hemiInt - hemi.intensity) * k;
       for (const mm of mtnMats) mm.color.lerp(cfg.mtnTint, k);
       if (scene.fog instanceof THREE.FogExp2) {
-        scene.fog.color.lerp(cfg.haze, k);
-        scene.fog.density += (cfg.fogDensity - scene.fog.density) * k;
+        blendedFogCol.copy(cfg.haze).lerp(eventFogTint, Math.min(0.75, eventFogBlend));
+        scene.fog.color.lerp(blendedFogCol, 1 - Math.exp(-6 * dt));
+        const targetDensity = cfg.fogDensity + eventFogBoost;
+        scene.fog.density += (targetDensity - scene.fog.density) * (1 - Math.exp(-6 * dt));
       }
       sky.position.copy(camera.position);
       range.position.set(camera.position.x * 0.9, 0, camera.position.z * 0.9);
+      if (skyPlanet.visible) {
+        skyPlanet.position.set(camera.position.x - 160, camera.position.y + 185, camera.position.z - 520);
+        ringMesh.rotation.z = -0.22 + Math.sin(t * 0.12) * 0.04;
+      }
       u['uTime']!.value = t;
     },
   };

@@ -49,7 +49,30 @@ export const SPELL_INFO: Record<SpellKind, { name: string; colour: string; coold
   meteor: { name: 'Meteor', colour: '#ffcf6a', cooldown: 1.05 },
   zenith: { name: 'Zenith', colour: '#ffe066', cooldown: 2.4 },
   bolt: { name: 'Lightning', colour: '#78d8ff', cooldown: 0.38 },
+  blackhole: { name: 'Black Hole', colour: '#c47dff', cooldown: 1.5 },
 };
+
+const ACCRETION_FRAG = /* glsl */ `
+  uniform float uTime;
+  uniform float uAlpha;
+  varying vec2 vUv;
+  void main() {
+    vec2 p = (vUv - 0.5) * 2.0;
+    float r = length(p);
+    if (r < 0.34 || r > 1.0) discard;
+    float ang = atan(p.y, p.x);
+    float swirl1 = sin(ang * 4.0 - r * 14.0 + uTime * 5.2) * 0.5 + 0.5;
+    float swirl2 = sin(ang * 9.0 + r * 22.0 - uTime * 7.8) * 0.5 + 0.5;
+    float ring = smoothstep(0.34, 0.44, r) * smoothstep(1.0, 0.55, r);
+    float photonRing = smoothstep(0.055, 0.0, abs(r - 0.41));
+    vec3 outerCol = mix(vec3(0.42, 0.14, 1.45), vec3(0.18, 0.85, 1.65), swirl1);
+    vec3 innerCol = vec3(2.8, 1.35, 3.6);
+    vec3 col = mix(outerCol, innerCol, photonRing * 0.85 + swirl2 * 0.35);
+    col += vec3(3.4, 2.2, 4.2) * photonRing * 0.9;
+    float a = (ring * (0.45 + 0.55 * swirl1) + photonRing) * uAlpha;
+    gl_FragColor = vec4(col, clamp(a, 0.0, 1.0));
+  }
+`;
 
 const SOLAR_VERT = /* glsl */ `
   uniform float uTime;
@@ -173,9 +196,12 @@ function arcGeometry(inner: number, outer: number, sweep: number, segments = 40)
 export class Spells {
   /** Digs a crater into the ground (set by the game). */
   onCrater: ((x: number, z: number, r: number, depth: number) => void) | null = null;
+  /** Fired when the player pushes Force Push through a Black Hole or walks into it -> warp to another planet! */
+  onBlackHoleWarp: ((pos: THREE.Vector3, swallowed: number) => void) | null = null;
   private active: Active[] = [];
   private arc = arcGeometry(2.1, 3.3, Math.PI * 0.95);
   private meteorRock: THREE.Object3D;
+  private activeHole: { pos: THREE.Vector3; swallowed: number; triggerWarp(): void; close(): void } | null = null;
 
   // Live Zenith charge visuals (blazing sun overhead + rotating golden ground sigil).
   private previewSun: THREE.Mesh;
@@ -184,7 +210,7 @@ export class Spells {
   private previewCoronaMat: THREE.MeshBasicMaterial;
   private previewSigil: THREE.Mesh;
   private previewSigilMat: THREE.ShaderMaterial;
-  private previewLight: THREE.PointLight;
+  private previewLightHandle: { set(p: THREE.Vector3): void; release(): void } | null = null;
   private previewTime = 0;
   private lastPreviewSunPos = new THREE.Vector3();
   private lastPreviewRadius = 2.6;
@@ -212,9 +238,6 @@ export class Spells {
     this.previewSigilMat = sig.mat;
     this.previewSigil.visible = false;
     this.scene.add(this.previewSigil);
-
-    this.previewLight = new THREE.PointLight(0xffb845, 0, 80, 1.2);
-    this.scene.add(this.previewLight);
   }
 
   /** Update the live Zenith solar orb + ground magic circle while the player is charging Zenith. */
@@ -222,10 +245,13 @@ export class Spells {
     const active = charge > 0.02;
     this.previewSun.visible = active;
     this.previewSigil.visible = active;
-    if (active && !this.previewWasActive) this.sfx.zenithCharge();
+    if (active && !this.previewWasActive) {
+      this.sfx.zenithCharge();
+      this.previewLightHandle = this.fx.attachLight(0xffb845, 360, 75);
+    }
     this.previewWasActive = active;
     if (!active) {
-      this.previewLight.intensity = 0;
+      if (this.previewLightHandle) { this.previewLightHandle.release(); this.previewLightHandle = null; }
       return;
     }
     this.previewTime += dt;
@@ -240,9 +266,7 @@ export class Spells {
     this.previewSunMat.uniforms['uTime']!.value = this.previewTime * 1.4;
     this.previewCorona.scale.setScalar(1.26 + Math.sin(this.previewTime * 12) * 0.06);
     this.previewCoronaMat.opacity = 0.35 + charge * 0.25;
-
-    this.previewLight.position.copy(sunPos);
-    this.previewLight.intensity = 120 + charge * 580;
+    this.previewLightHandle?.set(sunPos);
 
     const gy = heightAt(groundTarget.x, groundTarget.z) + 0.18;
     const sigilR = 4.5 + ease * 13.5;
@@ -287,7 +311,21 @@ export class Spells {
     else if (c.spell === 'push') this.push(c);
     else if (c.spell === 'meteor') this.meteor(c);
     else if (c.spell === 'bolt') this.bolt(c);
+    else if (c.spell === 'blackhole') this.blackhole(c);
     else this.zenith(c);
+  }
+
+  /** If the player walks or jumps right into an open Black Hole, warp them through to another planet! */
+  checkHoleWalkIn(playerPos: THREE.Vector3): void {
+    if (!this.activeHole) return;
+    if (playerPos.distanceTo(this.activeHole.pos) < 3.4) {
+      this.activeHole.triggerWarp();
+    }
+  }
+
+  /** Active Black Hole world position (so creatures can get swirled in too!). */
+  blackHolePos(): THREE.Vector3 | null {
+    return this.activeHole ? this.activeHole.pos : null;
   }
 
   update(dt: number): void {
@@ -378,8 +416,11 @@ export class Spells {
           for (const n of pieces) done.add(n.id);
           const big = ch.extent > 3.5;
           this.fx.freeze(big ? 0.085 : 0.04);
-          this.fx.shake(big ? 0.55 : 0.16);
-          if (big) this.fx.punch(0.38, 0.65, 0.09, 0.16, 0x9be6ff);
+          this.fx.shake(big ? 0.52 : 0.16);
+          if (big) {
+            this.fx.punch(0.38, 0.65, 0.09, 0.16, 0x9be6ff);
+            this.fx.fogBurst(0.0055, 0x6ec8ff, 0.35);
+          }
         }
         // Props in the blade's path.
         for (const b of this.props.bodiesNear(edgeCentre, reach * 1.05)) {
@@ -547,6 +588,7 @@ export class Spells {
     this.fx.shake(0.55 * strength);
     this.fx.freeze(0.07);
     this.fx.punch(0.5, 0.9, 0.08, 0.22, 0xffaa55);
+    this.fx.fogBurst(0.0045 * strength, 0xffa058, 0.3);
     this.sfx.boom(0.9 * strength, at);
     // Lingering fiery ground embers for ~2.2 seconds after detonation!
     let emberT = 0;
@@ -598,6 +640,16 @@ export class Spells {
     this.fx.shake(0.4);
     this.fx.punch(0.9, 1.4, 0, 0.3);
     this.fx.freeze(0.05);
+    this.fx.fogBurst(0.004, 0xa882ff, 0.32);
+    // Pushing Force Push into an open Black Hole supercharges it & warps you through to another planet!
+    if (this.activeHole) {
+      const toHole = this.activeHole.pos.clone().sub(origin);
+      const distHole = toHole.length();
+      if (distHole < range * 1.15 && toHole.normalize().dot(fwd) > 0.55) {
+        const hole = this.activeHole;
+        setTimeout(() => hole.triggerWarp(), Math.min(260, Math.round((distHole / 46) * 1000)));
+      }
+    }
     for (let i = 0; i < 3; i++) {
       setTimeout(() => this.fx.ring(origin.clone().addScaledVector(fwd, 1.5 + i * 1.2), fwd, new THREE.Color(1.4, 0.95, 3.0), 0.3, 7 + i * 3, 0.45 + i * 0.1, 0.18), i * 60);
     }
@@ -718,6 +770,7 @@ export class Spells {
     this.fx.shake(1);
     this.fx.freeze(0.12);
     this.fx.punch(0.9, 1.5, 0.16, 0.45);
+    this.fx.fogBurst(0.0085, 0xffa652, 0.42);
     this.sfx.boom(1.6, at);
     // Earth and rock sprayed out of the bowl.
     for (let i = 0; i < 70; i++) {
@@ -784,7 +837,7 @@ export class Spells {
     const fromCharged = this.previewWasActive;
     this.previewSun.visible = false;
     this.previewSigil.visible = false;
-    this.previewLight.intensity = 0;
+    if (this.previewLightHandle) { this.previewLightHandle.release(); this.previewLightHandle = null; }
     this.previewWasActive = false;
 
     const sunRadius = fromCharged ? Math.max(2.6, this.lastPreviewRadius) : 4.2 * power;
@@ -1131,6 +1184,7 @@ export class Spells {
     this.fx.shake(0.68);
     this.fx.freeze(0.065);
     this.fx.punch(0.55, 0.95, 0.09, 0.24, 0xd896ff);
+    this.fx.fogBurst(0.0075, 0xb868ff, 0.45);
     this.waterSpray(at, radius);
     this.breakChunks(at, radius * 1.25, new THREE.Vector3(2.8, 2.8, 2.8), 11, 2);
     for (const b of this.props.bodiesNear(at, radius * 1.6)) {
@@ -1169,6 +1223,201 @@ export class Spells {
         gravity: 15,
         drag: 0.8,
       });
+    }
+  }
+
+  // ---- Black Hole: swirling gravitational singularity -> push or step through to warp planets! ----
+
+  private blackhole(c: CastRequest): void {
+    // Close any previous open singularity cleanly.
+    if (this.activeHole) this.activeHole.close();
+
+    const fwd = c.aim.clone().setY(Math.max(-0.1, c.aim.y * 0.4)).normalize();
+    const pos = c.eye.clone().addScaledVector(fwd, 9.5);
+    pos.y = Math.max(pos.y, heightAt(pos.x, pos.z) + 2.6);
+
+    const group = new THREE.Group();
+    group.position.copy(pos);
+
+    // Pitch-black event horizon core (fog: false so it stays deep Interstellar ink-black!)
+    const coreMat = new THREE.MeshBasicMaterial({ color: 0x000000, fog: false });
+    const core = new THREE.Mesh(new THREE.SphereGeometry(1.48, 28, 20), coreMat);
+    core.renderOrder = 15;
+    group.add(core);
+
+    // Glowing Fresnel photon rim shell around event horizon
+    const rimMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(2.4, 1.1, 4.4),
+      transparent: true,
+      opacity: 0.42,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      fog: false,
+      side: THREE.BackSide,
+    });
+    const rim = new THREE.Mesh(new THREE.SphereGeometry(1.78, 24, 16), rimMat);
+    group.add(rim);
+
+    // Swirling GLSL Relativistic Accretion Disk!
+    const diskMat = new THREE.ShaderMaterial({
+      vertexShader: SLASH_VERT,
+      fragmentShader: ACCRETION_FRAG,
+      uniforms: { uTime: { value: 0 }, uAlpha: { value: 1 } },
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+    });
+    const disk = new THREE.Mesh(new THREE.PlaneGeometry(8.6, 8.6), diskMat);
+    disk.rotation.set(Math.PI * 0.42, 0.15, 0);
+    disk.renderOrder = 14;
+    group.add(disk);
+
+    // Secondary perpendicular gravitational lensing ring facing the player!
+    const lensMat = diskMat.clone();
+    const lens = new THREE.Mesh(new THREE.PlaneGeometry(6.8, 6.8), lensMat);
+    lens.lookAt(c.eye.clone().sub(pos));
+    lens.renderOrder = 13;
+    group.add(lens);
+
+    group.scale.setScalar(0.05);
+    this.scene.add(group);
+
+    const light = this.fx.attachLight(0xa44dff, 280, 32);
+    light.set(pos);
+    this.sfx.blackHoleOpen(pos);
+    this.fx.fogBurst(0.011, 0x3a1c6e, 0.58);
+    this.fx.punch(0.45, 0.85, 0.07, 0.22, 0xc880ff);
+    this.fx.shake(0.45);
+    this.fx.sigil(pos.clone().setY(heightAt(pos.x, pos.z) + 0.16), new THREE.Color(2.2, 0.9, 4.4), 1.5, 9.5, 1.2);
+
+    const pullR = 24;
+    let t = 0;
+    const duration = 9.0;
+    let alive = true;
+    let warped = false;
+
+    const cleanup = (): void => {
+      if (!alive) return;
+      alive = false;
+      if (this.activeHole === handle) this.activeHole = null;
+      light.release();
+      this.scene.remove(group);
+      core.geometry.dispose(); coreMat.dispose();
+      rim.geometry.dispose(); rimMat.dispose();
+      disk.geometry.dispose(); diskMat.dispose();
+      lens.geometry.dispose(); lensMat.dispose();
+    };
+
+    const handle = {
+      pos,
+      swallowed: 0,
+      triggerWarp: () => {
+        if (!alive || warped) return;
+        warped = true;
+        const count = handle.swallowed;
+        cleanup();
+        this.onBlackHoleWarp?.(pos.clone(), count);
+      },
+      close: cleanup,
+    };
+    this.activeHole = handle;
+
+    this.active.push({
+      update: (dt) => {
+        if (!alive) return false;
+        t += dt;
+        // Silky elastic spring-in growth & gentle fade-out at end
+        const openK = Math.min(1, t / 0.45);
+        const springScale = openK < 1 ? 1 - Math.pow(1 - openK, 3) * Math.cos(openK * Math.PI * 1.4) : 1;
+        const closeK = t > duration - 0.6 ? Math.max(0, (duration - t) / 0.6) : 1;
+        const sc = Math.max(0.02, springScale * closeK * (1 + Math.sin(t * 5) * 0.04));
+        group.scale.setScalar(sc);
+        diskMat.uniforms['uTime']!.value = t;
+        diskMat.uniforms['uAlpha']!.value = closeK;
+        lensMat.uniforms['uTime']!.value = t * 1.3;
+        lensMat.uniforms['uAlpha']!.value = closeK * 0.65;
+        disk.rotation.z += dt * 1.6;
+        rim.scale.setScalar(1 + Math.sin(t * 9) * 0.06);
+
+        // Keep subtle cosmic mist hovering while the singularity is open!
+        this.fx.fogBurst(0.0065 * closeK, 0x3b1e72, 0.35 * closeK);
+
+        // Swirling cosmic particles pulled into the singularity!
+        for (let i = 0; i < 4; i++) {
+          const dir = randomInSphere(new THREE.Vector3(), 1).normalize();
+          const spawnP = pos.clone().addScaledVector(dir, 5 + Math.random() * 8);
+          const toCenter = pos.clone().sub(spawnP).normalize();
+          const tangent = new THREE.Vector3(-toCenter.z, 0.25, toCenter.x).normalize();
+          this.fx.glow.spawn({
+            pos: spawnP,
+            vel: toCenter.multiplyScalar(11).addScaledVector(tangent, 7),
+            life: 0.48 + Math.random() * 0.25,
+            size: 0.28 + Math.random() * 0.22,
+            sizeEnd: 0,
+            colour: Math.random() < 0.5 ? new THREE.Color(2.6, 1.0, 4.8) : new THREE.Color(0.8, 2.8, 5.2),
+            drag: 0.6,
+          });
+        }
+
+        // Gravitational vortex: spiral nearby props & loose chunks smoothly inward!
+        for (const b of this.props.bodiesNear(pos, pullR)) {
+          if (b.kind === 'chunk' || !this.props.isLive(b)) continue;
+          const p = this.props.centreOf(b);
+          const toH = pos.clone().sub(p);
+          const d = toH.length();
+          if (d < 2.2) {
+            if (b.kind === 'prop') {
+              handle.swallowed++;
+              this.props.shatter(b.ref as Prop, toH.normalize().multiplyScalar(4), 4, 3);
+            }
+            continue;
+          }
+          const dir = toH.divideScalar(d);
+          const swirl = new THREE.Vector3(-dir.z, 0.28, dir.x).normalize();
+          const pull = (1 - d / pullR) * 18 * dt;
+          this.props.push(b, dir.multiplyScalar(pull).addScaledVector(swirl, pull * 0.7), 1.2);
+        }
+        for (const ch of this.chunks.near(pos, pullR)) {
+          if (!ch.alive || ch.fixed) continue;
+          const p = this.chunks.centre(ch);
+          const toH = pos.clone().sub(p);
+          const d = toH.length();
+          if (d < 2.2) { handle.swallowed++; continue; }
+          const dir = toH.divideScalar(d);
+          const swirl = new THREE.Vector3(-dir.z, 0.25, dir.x).normalize();
+          const pull = (1 - d / pullR) * 16 * dt;
+          this.chunks.push(ch, dir.multiplyScalar(pull).addScaledVector(swirl, pull * 0.65), 1.1);
+        }
+
+        if (t >= duration) {
+          cleanup();
+          return false;
+        }
+        return true;
+      },
+    });
+  }
+
+  /** Radiant White-Hole emergence portal on the new planet that showers cosmic debris out behind you! */
+  spawnExitPortal(at: THREE.Vector3, forward: THREE.Vector3, swallowed: number): void {
+    const portalPos = at.clone().addScaledVector(forward, 5.5).add(new THREE.Vector3(0, 2.6, 0));
+    this.fx.light(portalPos, 0x9ef0ff, 520, 1.1, 45);
+    this.fx.ring(portalPos, forward.clone().negate(), new THREE.Color(1.4, 3.6, 5.6), 0.5, 11, 0.85, 0.26);
+    this.fx.ring(portalPos, forward.clone().negate(), new THREE.Color(3.6, 1.3, 5.4), 0.3, 8.2, 0.68, 0.22);
+    this.fx.sparks(portalPos, new THREE.Color(1.5, 3.6, 5.8), 65, 16, 0.35, 4);
+    this.fx.sparks(portalPos, new THREE.Color(3.8, 1.4, 5.2), 45, 13, 0.32, 3);
+    this.fx.fogBurst(0.014, 0x7058d6, 0.6);
+    // Spit out glowing cosmic rock chunks carried through the black hole onto the new planet!
+    const count = Math.min(8, Math.max(4, swallowed));
+    const rock = this.meteorRock.clone();
+    rock.scale.setScalar(0.95);
+    rock.updateMatrixWorld(true);
+    const rockParts = partsOf(rock, new THREE.Matrix4());
+    const frame = new THREE.Matrix4().makeTranslation(portalPos.x, portalPos.y, portalPos.z);
+    for (const parts of shatterParts(rockParts, count)) {
+      const vel = forward.clone().multiplyScalar(12 + Math.random() * 10).add(randomInSphere(new THREE.Vector3(), 6)).add(new THREE.Vector3(0, 4 + Math.random() * 5, 0));
+      this.chunks.spawn(parts, frame, { stuff: 'stone', colour: new THREE.Color(0.55, 0.42, 0.78), owner: 'prop', vel, angvel: randomInSphere(new THREE.Vector3(), 9), life: 8 + Math.random() * 4 });
     }
   }
 }

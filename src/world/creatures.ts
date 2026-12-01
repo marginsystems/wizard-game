@@ -1,5 +1,7 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { heightAt, STREAM_HALF_WIDTH, streamInfo } from './terrain.ts';
+import type { PlanetId } from './sky.ts';
 import { mulberry32, damp } from '../util.ts';
 import type { Effects } from '../fx/effects.ts';
 import { randomInSphere } from '../fx/effects.ts';
@@ -30,6 +32,39 @@ interface ArcaneCrystal {
   alive: boolean;
   respawnAt: number;
   phase: number;
+}
+
+interface MarsSlime {
+  root: THREE.Group;
+  body: THREE.Mesh;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  home: THREE.Vector3;
+  rotY: number;
+  hopPhase: number;
+  flying: boolean;
+  scale: number;
+}
+
+interface CosmicJelly {
+  root: THREE.Group;
+  bell: THREE.Mesh;
+  tentacles: THREE.Mesh[];
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  home: THREE.Vector3;
+  phase: number;
+  baseAlt: number;
+}
+
+interface MoonBunny {
+  root: THREE.Group;
+  ears: THREE.Group;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  home: THREE.Vector3;
+  rotY: number;
+  hopPhase: number;
 }
 
 interface Sheep {
@@ -110,9 +145,19 @@ export class ValleyCreatures {
   onEvent: ((ev: CreatureEvent) => void) | null = null;
   onPlayerLaunch: ((vel: THREE.Vector3, featherSec?: number) => void) | null = null;
   onCrystalNova: ((at: THREE.Vector3) => void) | null = null;
+  private meadowGroup = new THREE.Group();
+  private marsGroup = new THREE.Group();
+  private aetherGroup = new THREE.Group();
+  private planet: PlanetId = 'meadow';
   private sheep: Sheep[] = [];
   private chickens: Chicken[] = [];
+  private slimes: MarsSlime[] = [];
+  private jellies: CosmicJelly[] = [];
+  private bunnies: MoonBunny[] = [];
   private toadstools: Toadstool[] = [];
+  private toadCapMat!: THREE.MeshStandardMaterial;
+  private guardianStoneMat!: THREE.MeshStandardMaterial;
+  private guardianMossMat!: THREE.MeshStandardMaterial;
   private crystals: ArcaneCrystal[] = [];
   private guardian: Guardian;
   private time = 0;
@@ -120,13 +165,37 @@ export class ValleyCreatures {
 
   constructor(private fx: Effects, private sfx: Sfx, private chunks: Chunks) {
     this.group.name = 'creatures';
+    this.group.add(this.meadowGroup, this.marsGroup, this.aetherGroup);
+    this.marsGroup.visible = false;
+    this.aetherGroup.visible = false;
     const rand = mulberry32(2026);
     this.spawnSheep(rand);
     this.spawnChickens(rand);
+    this.spawnMarsSlimes(rand);
+    this.spawnAetherLife(rand);
     this.spawnToadstools(rand);
     this.spawnCrystals(rand);
     this.guardian = this.createGuardian(15, -10);
     this.group.add(this.guardian.root);
+  }
+
+  /** Swap active planet life forms & Guardian/toadstool theme cleanly (zero reload!). */
+  setPlanet(p: PlanetId): void {
+    this.planet = p;
+    this.meadowGroup.visible = p === 'meadow';
+    this.marsGroup.visible = p === 'mars';
+    this.aetherGroup.visible = p === 'aether';
+    if (p === 'meadow') {
+      this.toadCapMat.color.setHex(0xe8435b); this.toadCapMat.emissive.setHex(0x520b24);
+      this.guardianStoneMat.color.setHex(0x6f7276); this.guardianMossMat.color.setHex(0x4f7842);
+    } else if (p === 'mars') {
+      this.toadCapMat.color.setHex(0xff7426); this.toadCapMat.emissive.setHex(0xa82a08);
+      this.guardianStoneMat.color.setHex(0x3a2522); this.guardianMossMat.color.setHex(0xd44b1c);
+    } else {
+      this.toadCapMat.color.setHex(0x38d8ff); this.toadCapMat.emissive.setHex(0x2850e8);
+      this.guardianStoneMat.color.setHex(0x282448); this.guardianMossMat.color.setHex(0x7c48ff);
+    }
+    this.reset();
   }
 
   /** Live mini-boss telemetry for the HUD bar. */
@@ -167,6 +236,7 @@ export class ValleyCreatures {
   private spawnToadstools(rand: () => number): void {
     const stemMat = new THREE.MeshStandardMaterial({ color: 0xf7eedd, roughness: 0.82 });
     const capMat = new THREE.MeshStandardMaterial({ color: 0xe8435b, emissive: 0x520b24, emissiveIntensity: 0.35, roughness: 0.45 });
+    this.toadCapMat = capMat;
     const gillMat = new THREE.MeshStandardMaterial({ color: 0xffd6b0, emissive: 0xffa86a, emissiveIntensity: 0.45, roughness: 0.7 });
     const spotMat = new THREE.MeshStandardMaterial({ color: 0xfff8e6, emissive: 0xffefb8, emissiveIntensity: 0.85, roughness: 0.4 });
     const ringCapMat = new THREE.MeshStandardMaterial({ color: 0xb47dff, emissive: 0x6236cc, emissiveIntensity: 0.65, roughness: 0.4 });
@@ -179,7 +249,7 @@ export class ValleyCreatures {
       root.position.set(x, y, z);
 
       // Plump curved stem
-      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.62, 1.05, 12), stemMat);
+      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.62, 1.05, 10), stemMat);
       stem.position.y = 0.5;
       stem.castShadow = stem.receiveShadow = true;
       root.add(stem);
@@ -187,43 +257,156 @@ export class ValleyCreatures {
       // Oversized bouncy cartoon spotted cap
       const cap = new THREE.Group();
       cap.position.y = 1.0;
-      const dome = new THREE.Mesh(new THREE.SphereGeometry(1.52, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.55), capMat);
+      const dome = new THREE.Mesh(new THREE.SphereGeometry(1.52, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.55), capMat);
       dome.scale.set(1, 0.62, 1);
       dome.castShadow = dome.receiveShadow = true;
-      const gills = new THREE.Mesh(new THREE.CylinderGeometry(1.44, 0.45, 0.16, 18), gillMat);
+      const gills = new THREE.Mesh(new THREE.CylinderGeometry(1.44, 0.45, 0.16, 16), gillMat);
       gills.position.y = 0.04;
       cap.add(dome, gills);
 
-      // Glowing cream toadstool spots!
+      // Merge all 8 glowing cream toadstool spots into ONE mesh (1 draw call instead of 8!)
+      const spotGeos: THREE.BufferGeometry[] = [];
       for (let i = 0; i < 8; i++) {
         const a = (i / 8) * Math.PI * 2 + rand() * 0.3;
         const r = i === 0 ? 0.15 : 0.62 + (i % 2) * 0.42;
-        const spot = new THREE.Mesh(new THREE.SphereGeometry(i === 0 ? 0.24 : 0.16 + (i % 2) * 0.05, 8, 6), spotMat);
-        spot.scale.set(1, 0.42, 1);
+        const sg = new THREE.SphereGeometry(i === 0 ? 0.24 : 0.16 + (i % 2) * 0.05, 7, 5);
+        sg.scale(1, 0.42, 1);
         const h = Math.sqrt(Math.max(0.05, 1 - (r / 1.52) ** 2)) * 1.52 * 0.62;
-        spot.position.set(Math.cos(a) * r, h + 0.02, Math.sin(a) * r);
-        cap.add(spot);
+        sg.translate(Math.cos(a) * r, h + 0.02, Math.sin(a) * r);
+        spotGeos.push(sg);
       }
+      const mergedSpots = mergeGeometries(spotGeos);
+      for (const sg of spotGeos) sg.dispose();
+      cap.add(new THREE.Mesh(mergedSpots, spotMat));
       root.add(cap);
 
-      // Cute fairy ring of tiny glowing lavender mushrooms encircling the big bounce pad!
+      // Merge the 6 tiny fairy-ring mushroom stems & caps into 2 draw calls total!
+      const miniStems: THREE.BufferGeometry[] = [];
+      const miniCaps: THREE.BufferGeometry[] = [];
       for (let i = 0; i < 6; i++) {
         const a = (i / 6) * Math.PI * 2 + rand() * 0.4;
         const r = 2.15 + rand() * 0.55;
-        const mini = new THREE.Group();
         const mx = Math.cos(a) * r, mz = Math.sin(a) * r;
-        mini.position.set(mx, heightAt(x + mx, z + mz) - y, mz);
-        const ms = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.09, 0.24, 6), stemMat);
-        ms.position.y = 0.12;
-        const mc = new THREE.Mesh(new THREE.SphereGeometry(0.2, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.55), ringCapMat);
-        mc.position.y = 0.22;
-        mc.scale.set(1, 0.65, 1);
-        mini.add(ms, mc);
-        root.add(mini);
+        const my = heightAt(x + mx, z + mz) - y;
+        const ms = new THREE.CylinderGeometry(0.06, 0.09, 0.24, 6);
+        ms.translate(mx, my + 0.12, mz);
+        miniStems.push(ms);
+        const mc = new THREE.SphereGeometry(0.2, 7, 5, 0, Math.PI * 2, 0, Math.PI * 0.55);
+        mc.scale(1, 0.65, 1);
+        mc.translate(mx, my + 0.22, mz);
+        miniCaps.push(mc);
       }
+      root.add(new THREE.Mesh(mergeGeometries(miniStems), stemMat), new THREE.Mesh(mergeGeometries(miniCaps), ringCapMat));
+      for (const g of miniStems) g.dispose();
+      for (const g of miniCaps) g.dispose();
 
       this.group.add(root);
       this.toadstools.push({ root, cap, pos: new THREE.Vector3(x, y, z), bounceAnim: 0, cooldown: 0 });
+    }
+  }
+
+  // ---- Planet 2 (Crimson Ares / Mars): 12 Bouncy Martian Jelly-Slimes! -----
+
+  private spawnMarsSlimes(rand: () => number): void {
+    const coralMat = new THREE.MeshStandardMaterial({ color: 0xff6b38, emissive: 0xd83214, emissiveIntensity: 0.72, roughness: 0.2, transparent: true, opacity: 0.88 });
+    const amberMat = new THREE.MeshStandardMaterial({ color: 0xffb636, emissive: 0xe66e14, emissiveIntensity: 0.78, roughness: 0.2, transparent: true, opacity: 0.88 });
+    const eyeWhite = new THREE.MeshBasicMaterial({ color: 0xfff8e8 });
+    const pupilMat = new THREE.MeshBasicMaterial({ color: 0x160a10 });
+    const spots: [number, number][] = [
+      [-6, 22], [-9, 18], [-3, 15], [7, 21], [11, 17], [4, 11],
+      [-17, 9], [-20, 4], [14, 7], [17, 1], [-3, -5], [6, -12],
+    ];
+    const domeGeo = new THREE.SphereGeometry(0.58, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.68);
+    domeGeo.scale(1.12, 0.92, 1.12);
+    const eyeGeo = new THREE.SphereGeometry(0.11, 8, 6);
+    const pupilGeo = new THREE.SphereGeometry(0.06, 6, 6);
+
+    spots.forEach(([x, z], idx) => {
+      const root = new THREE.Group();
+      const body = new THREE.Mesh(domeGeo, idx % 3 === 0 ? amberMat : coralMat);
+      body.position.y = 0.08;
+      body.castShadow = true;
+      for (const s of [-1, 1]) {
+        const ew = new THREE.Mesh(eyeGeo, eyeWhite);
+        ew.position.set(s * 0.2, 0.34, 0.48);
+        const ep = new THREE.Mesh(pupilGeo, pupilMat);
+        ep.position.set(0, 0, 0.075);
+        ew.add(ep);
+        body.add(ew);
+      }
+      root.add(body);
+      const y = heightAt(x, z);
+      const pos = new THREE.Vector3(x, y, z);
+      root.position.copy(pos);
+      const sc = 0.85 + rand() * 0.55;
+      root.scale.setScalar(sc);
+      this.marsGroup.add(root);
+      this.slimes.push({
+        root, body, pos, vel: new THREE.Vector3(), home: pos.clone(),
+        rotY: rand() * Math.PI * 2, hopPhase: rand() * Math.PI * 2, flying: false, scale: sc,
+      });
+    });
+  }
+
+  // ---- Planet 3 (Aetheria Prime): Cosmic Jellyfish + Glowing Moon-Bunnies! -
+
+  private spawnAetherLife(rand: () => number): void {
+    const cyanBell = new THREE.MeshStandardMaterial({ color: 0x58f8ff, emissive: 0x22c8ff, emissiveIntensity: 1.4, roughness: 0.15, transparent: true, opacity: 0.82 });
+    const magBell = new THREE.MeshStandardMaterial({ color: 0xff78ff, emissive: 0xd82eff, emissiveIntensity: 1.4, roughness: 0.15, transparent: true, opacity: 0.82 });
+    const tentMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.4, 2.8, 3.6), transparent: true, opacity: 0.72, blending: THREE.AdditiveBlending, depthWrite: false });
+    const bellGeo = new THREE.SphereGeometry(0.75, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.58);
+    const tentGeo = new THREE.CylinderGeometry(0.035, 0.012, 1.5, 5);
+    tentGeo.translate(0, -0.75, 0);
+
+    const jellySpots: [number, number][] = [
+      [-8, 20], [6, 22], [-16, 12], [14, 11], [0, 8],
+      [-12, -2], [10, -4], [-4, -14], [18, -10], [-22, -4],
+    ];
+    jellySpots.forEach(([x, z], idx) => {
+      const root = new THREE.Group();
+      const bell = new THREE.Mesh(bellGeo, idx % 2 === 0 ? cyanBell : magBell);
+      root.add(bell);
+      const tentacles: THREE.Mesh[] = [];
+      for (let t = 0; t < 4; t++) {
+        const a = (t / 4) * Math.PI * 2;
+        const tm = new THREE.Mesh(tentGeo, tentMat);
+        tm.position.set(Math.cos(a) * 0.34, 0.05, Math.sin(a) * 0.34);
+        root.add(tm);
+        tentacles.push(tm);
+      }
+      const baseAlt = 2.6 + rand() * 3.8;
+      const pos = new THREE.Vector3(x, heightAt(x, z) + baseAlt, z);
+      root.position.copy(pos);
+      root.scale.setScalar(0.85 + rand() * 0.5);
+      this.aetherGroup.add(root);
+      this.jellies.push({ root, bell, tentacles, pos, vel: new THREE.Vector3(), home: pos.clone(), phase: rand() * Math.PI * 2, baseAlt });
+    });
+
+    // 8 Glowing Moon-Bunnies bounding in dreamy low-gravity arcs!
+    const bunnyMat = new THREE.MeshStandardMaterial({ color: 0xe8d8ff, emissive: 0x8d6bff, emissiveIntensity: 0.95, roughness: 0.4 });
+    const earTipMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.4, 3.2, 3.8) });
+    const bunnySpots: [number, number][] = [[-5, 23], [4, 19], [-11, 14], [9, 13], [-3, 4], [12, 2], [-9, -8], [5, -10]];
+    const bBodyGeo = new THREE.SphereGeometry(0.28, 10, 8);
+    const bEarGeo = new THREE.CapsuleGeometry(0.055, 0.32, 4, 6);
+    bEarGeo.translate(0, 0.22, 0);
+    for (const [x, z] of bunnySpots) {
+      const root = new THREE.Group();
+      const b = new THREE.Mesh(bBodyGeo, bunnyMat);
+      b.scale.set(0.95, 0.9, 1.25);
+      b.position.y = 0.28;
+      const ears = new THREE.Group();
+      ears.position.set(0, 0.46, 0.14);
+      for (const s of [-1, 1]) {
+        const ear = new THREE.Mesh(bEarGeo, earTipMat);
+        ear.position.x = s * 0.1;
+        ear.rotation.z = -s * 0.22;
+        ears.add(ear);
+      }
+      root.add(b, ears);
+      const pos = new THREE.Vector3(x, heightAt(x, z), z);
+      root.position.copy(pos);
+      this.aetherGroup.add(root);
+      this.bunnies.push({ root, ears, pos, vel: new THREE.Vector3(), home: pos.clone(), rotY: rand() * Math.PI * 2, hopPhase: rand() * Math.PI * 2 });
     }
   }
 
@@ -293,6 +476,21 @@ export class ValleyCreatures {
     const eyeWhite = new THREE.MeshBasicMaterial({ color: 0xffffff });
     const pupilMat = new THREE.MeshBasicMaterial({ color: 0x111111 });
 
+    // Pre-build ONE merged fluffy wool geometry (cuts 126 draw calls -> 14 draw calls!)
+    const puffDefs: [number, number, number, number][] = [
+      [0, 0.04, 0, 0.44], [0, 0.06, 0.28, 0.36], [0, 0.05, -0.28, 0.35],
+      [0.24, 0.06, 0.08, 0.3], [-0.24, 0.06, 0.08, 0.3],
+      [0.22, 0.04, -0.14, 0.28], [-0.22, 0.04, -0.14, 0.28],
+      [0, 0.25, 0.02, 0.32], [0, 0.02, -0.46, 0.16],
+    ];
+    const puffGeos = puffDefs.map(([px, py, pz, r]) => {
+      const g = new THREE.IcosahedronGeometry(r, 1);
+      g.translate(px, py, pz);
+      return g;
+    });
+    const mergedWoolGeo = mergeGeometries(puffGeos);
+    for (const g of puffGeos) g.dispose();
+
     // Pastures dotted around spawn meadow, windmill, cottage, and ruins!
     const spots: [number, number][] = [
       [-6, 22], [-9, 19], [-4, 17], [7, 21], [10, 18], [5, 13],
@@ -313,22 +511,13 @@ export class ValleyCreatures {
       pinkBody.castShadow = true;
       body.add(pinkBody);
 
-      // Fluffy cloud wool puffs!
+      // Single merged fluffy cloud wool mesh!
       const woolGroup = new THREE.Group();
       const wm = golden ? goldWoolMat : woolMat;
-      const puffs: [number, number, number, number][] = [
-        [0, 0.04, 0, 0.44], [0, 0.06, 0.28, 0.36], [0, 0.05, -0.28, 0.35],
-        [0.24, 0.06, 0.08, 0.3], [-0.24, 0.06, 0.08, 0.3],
-        [0.22, 0.04, -0.14, 0.28], [-0.22, 0.04, -0.14, 0.28],
-        [0, 0.25, 0.02, 0.32], [0, 0.02, -0.46, 0.16], // cute cotton tail!
-      ];
-      for (const [px, py, pz, r] of puffs) {
-        const m = new THREE.Mesh(new THREE.IcosahedronGeometry(r, 1), wm);
-        m.position.set(px, py, pz);
-        m.castShadow = true;
-        m.receiveShadow = true;
-        woolGroup.add(m);
-      }
+      const woolMesh = new THREE.Mesh(mergedWoolGeo, wm);
+      woolMesh.castShadow = true;
+      woolMesh.receiveShadow = true;
+      woolGroup.add(woolMesh);
       body.add(woolGroup);
 
       // Cute articulated head with floppy ears & big expressive cartoon eyes
@@ -376,7 +565,7 @@ export class ValleyCreatures {
       root.position.copy(pos);
       const rotY = rand() * Math.PI * 2;
       root.rotation.y = rotY;
-      this.group.add(root);
+      this.meadowGroup.add(root);
 
       this.sheep.push({
         root, body, woolGroup, head, legs, eyes, golden,
@@ -441,7 +630,7 @@ export class ValleyCreatures {
       root.position.copy(pos);
       const rotY = rand() * Math.PI * 2;
       root.rotation.y = rotY;
-      this.group.add(root);
+      this.meadowGroup.add(root);
 
       this.chickens.push({
         root, leftWing, rightWing, head,
@@ -460,6 +649,8 @@ export class ValleyCreatures {
     const root = new THREE.Group();
     const stoneMat = new THREE.MeshStandardMaterial({ color: 0x6f7276, roughness: 0.92, flatShading: true });
     const mossMat = new THREE.MeshStandardMaterial({ color: 0x4f7842, roughness: 0.95, flatShading: true });
+    this.guardianStoneMat = stoneMat;
+    this.guardianMossMat = mossMat;
     const eyeMat = new THREE.MeshStandardMaterial({ color: 0x78e2ff, emissive: 0x3eb8ff, emissiveIntensity: 1.4, roughness: 0.2 });
     const coreMat = new THREE.MeshStandardMaterial({ color: 0x9ceeff, emissive: 0x48c6ff, emissiveIntensity: 1.8, roughness: 0.2 });
 
@@ -579,9 +770,9 @@ export class ValleyCreatures {
     const centre = spell === 'push' ? origin.clone().lerp(target, 0.35) : target;
     const hitR = spell === 'zenith' ? 28 : spell === 'meteor' ? 18 : spell === 'cleave' ? 14 : Math.max(8, radius);
 
-    // ---- Sheep reactions! ----
+    // ---- Sheep reactions (Earth Meadow) ----
     let shearedAny = false;
-    for (const s of this.sheep) {
+    if (this.planet === 'meadow') for (const s of this.sheep) {
       // Check both distance to target AND proximity to beam/slash segment
       const dTarget = s.pos.distanceTo(centre);
       const dSeg = distPointToSegment(s.pos, origin, target);
@@ -671,8 +862,8 @@ export class ValleyCreatures {
       }
     }
 
-    // ---- Chicken feather panics! ----
-    for (const c of this.chickens) {
+    // ---- Chicken feather panics (Earth Meadow) ----
+    if (this.planet === 'meadow') for (const c of this.chickens) {
       const d = Math.min(c.pos.distanceTo(centre), distPointToSegment(c.pos, origin, target));
       if (d > hitR * 1.1) continue;
       const out = c.pos.clone().sub(centre).setY(0);
@@ -693,6 +884,48 @@ export class ValleyCreatures {
           life: 1.8 + Math.random() * 0.8,
           size: 0.22, sizeEnd: 0.14, colour: new THREE.Color(1, 0.98, 0.94), alpha: 0.95, gravity: 0.7, drag: 2.2,
         });
+      }
+    }
+
+    // ---- Martian Jelly-Slime reactions (Crimson Ares) ----
+    if (this.planet === 'mars') {
+      let slimed = false;
+      for (const sl of this.slimes) {
+        const d = Math.min(sl.pos.distanceTo(centre), distPointToSegment(sl.pos, origin, target));
+        if (d > hitR) continue;
+        const out = sl.pos.clone().sub(centre).setY(0);
+        if (out.lengthSq() < 0.01) out.set(Math.random() - 0.5, 0, Math.random() - 0.5);
+        out.normalize();
+        const fall = 1 - Math.min(1, d / hitR);
+        sl.vel.set(out.x * (8 + 14 * fall), 11 + 10 * fall, out.z * (8 + 14 * fall));
+        sl.flying = true;
+        if (!slimed) {
+          slimed = true;
+          this.sfx.slimeBloop(sl.pos);
+          if (spell === 'cleave') this.onEvent?.({ banner: 'SLIME SPLIT! 🟠', colour: '#ff9648' });
+        }
+        this.fx.sparks(sl.pos.clone().add(new THREE.Vector3(0, 0.5, 0)), new THREE.Color(4.4, 1.8, 0.4), 16, 9, 0.28, 7);
+      }
+    }
+
+    // ---- Cosmic Jellyfish & Moon-Bunny reactions (Aetheria Prime) ----
+    if (this.planet === 'aether') {
+      let blooped = false;
+      for (const j of this.jellies) {
+        const d = Math.min(j.pos.distanceTo(centre), distPointToSegment(j.pos, origin, target));
+        if (d > hitR * 1.15) continue;
+        const out = j.pos.clone().sub(centre).normalize();
+        j.vel.copy(out.multiplyScalar(14)).add(new THREE.Vector3(0, 6, 0));
+        if (!blooped) { blooped = true; this.sfx.slimeBloop(j.pos); }
+        this.fx.sparks(j.pos, new THREE.Color(0.9, 3.6, 5.4), 22, 10, 0.28, 1.5);
+        this.fx.sparks(j.pos, new THREE.Color(4.2, 1.1, 4.8), 16, 8, 0.24, 1.2);
+      }
+      for (const b of this.bunnies) {
+        const d = Math.min(b.pos.distanceTo(centre), distPointToSegment(b.pos, origin, target));
+        if (d > hitR) continue;
+        const out = b.pos.clone().sub(centre).setY(0).normalize();
+        b.vel.set(out.x * 11, 13, out.z * 11);
+        this.fx.sparks(b.pos.clone().add(new THREE.Vector3(0, 0.4, 0)), new THREE.Color(1.4, 3.4, 5.2), 14, 7, 0.22, 3);
       }
     }
 
@@ -850,31 +1083,144 @@ export class ValleyCreatures {
     }
   }
 
-  update(dt: number, playerPos: THREE.Vector3, playerSpeed: number): void {
+  update(dt: number, playerPos: THREE.Vector3, playerSpeed: number, blackHolePos: THREE.Vector3 | null = null): void {
     this.time += dt;
-    this.updateSheep(dt, playerPos, playerSpeed);
-    this.updateChickens(dt, playerPos);
+    if (this.planet === 'meadow') {
+      this.updateSheep(dt, playerPos, playerSpeed, blackHolePos);
+      this.updateChickens(dt, playerPos);
+    } else if (this.planet === 'mars') {
+      this.updateMarsSlimes(dt, playerPos, blackHolePos);
+    } else {
+      this.updateAetherLife(dt, playerPos, blackHolePos);
+    }
     this.updateToadstools(dt, playerPos);
     this.updateCrystals(dt);
     this.updateGuardian(dt, playerPos);
 
-    // Occasional cozy ambient bleat or chicken cluck so the meadow feels alive!
+    // Occasional cozy ambient creature call so every planet feels alive!
     this.ambientTimer -= dt;
     if (this.ambientTimer <= 0) {
       this.ambientTimer = 6.5 + Math.random() * 7;
-      if (Math.random() < 0.65) {
-        const s = this.sheep[Math.floor(Math.random() * this.sheep.length)];
-        if (s && s.pos.distanceTo(playerPos) < 28 && s.baaCooldown <= 0) {
-          this.sfx.sheepBaa(false, s.pos);
-          s.baaCooldown = 4;
+      if (this.planet === 'meadow') {
+        if (Math.random() < 0.65) {
+          const s = this.sheep[Math.floor(Math.random() * this.sheep.length)];
+          if (s && s.pos.distanceTo(playerPos) < 28 && s.baaCooldown <= 0) { this.sfx.sheepBaa(false, s.pos); s.baaCooldown = 4; }
+        } else {
+          const c = this.chickens[Math.floor(Math.random() * this.chickens.length)];
+          if (c && c.pos.distanceTo(playerPos) < 24 && c.cluckCooldown <= 0) { this.sfx.chickenCluck(false, c.pos); c.cluckCooldown = 4; }
         }
+      } else if (this.planet === 'mars') {
+        const sl = this.slimes[Math.floor(Math.random() * this.slimes.length)];
+        if (sl && sl.pos.distanceTo(playerPos) < 26) this.sfx.slimeBloop(sl.pos);
       } else {
-        const c = this.chickens[Math.floor(Math.random() * this.chickens.length)];
-        if (c && c.pos.distanceTo(playerPos) < 24 && c.cluckCooldown <= 0) {
-          this.sfx.chickenCluck(false, c.pos);
-          c.cluckCooldown = 4;
+        const j = this.jellies[Math.floor(Math.random() * this.jellies.length)];
+        if (j && j.pos.distanceTo(playerPos) < 30) this.sfx.slimeBloop(j.pos);
+      }
+    }
+  }
+
+  private updateMarsSlimes(dt: number, playerPos: THREE.Vector3, hole: THREE.Vector3 | null): void {
+    for (const sl of this.slimes) {
+      // Spiral toward an open Black Hole!
+      if (hole) {
+        const toH = hole.clone().sub(sl.pos);
+        const d = toH.length();
+        if (d < 22 && d > 1.8) {
+          sl.flying = true;
+          const dir = toH.divideScalar(d);
+          sl.vel.addScaledVector(dir, (1 - d / 22) * 28 * dt);
         }
       }
+      if (sl.flying) {
+        sl.vel.y -= 13.5 * dt; // Low Martian gravity!
+        sl.pos.addScaledVector(sl.vel, dt);
+        const g = heightAt(sl.pos.x, sl.pos.z);
+        if (sl.pos.y <= g) {
+          sl.pos.y = g;
+          if (Math.abs(sl.vel.y) > 3.5) {
+            sl.vel.y = Math.abs(sl.vel.y) * 0.58; // Super bouncy jelly rebound!
+            sl.vel.x *= 0.72; sl.vel.z *= 0.72;
+            this.sfx.slimeBloop(sl.pos);
+          } else {
+            sl.vel.set(0, 0, 0);
+            sl.flying = false;
+          }
+        }
+        sl.body.scale.set(0.85, 1.25, 0.85);
+        sl.root.position.copy(sl.pos);
+        continue;
+      }
+      const dP = sl.pos.distanceTo(playerPos);
+      const flee = dP < 7.5;
+      sl.hopPhase += dt * (flee ? 6.2 : 3.4);
+      const hop = Math.max(0, Math.sin(sl.hopPhase));
+      const squish = Math.cos(sl.hopPhase);
+      if (flee) {
+        const away = sl.pos.clone().sub(playerPos).setY(0).normalize();
+        sl.rotY = lerpAngle(sl.rotY, Math.atan2(away.x, away.z), 6 * dt);
+      } else if (Math.sin(sl.hopPhase) < -0.95) {
+        const toHome = sl.home.clone().sub(sl.pos).setY(0);
+        sl.rotY = toHome.length() > 7 ? Math.atan2(toHome.x, toHome.z) : sl.rotY + (Math.random() - 0.5) * 1.4;
+      }
+      if (hop > 0.05) {
+        const spd = flee ? 4.4 : 1.9;
+        sl.pos.x += Math.sin(sl.rotY) * spd * dt;
+        sl.pos.z += Math.cos(sl.rotY) * spd * dt;
+      }
+      sl.pos.y = heightAt(sl.pos.x, sl.pos.z);
+      sl.root.position.set(sl.pos.x, sl.pos.y + hop * (flee ? 1.15 : 0.65), sl.pos.z);
+      sl.root.rotation.y = sl.rotY;
+      // Cartoon squash & stretch jelly bounce!
+      sl.body.scale.set(1 - squish * 0.18, 1 + squish * 0.24, 1 - squish * 0.18);
+    }
+  }
+
+  private updateAetherLife(dt: number, playerPos: THREE.Vector3, hole: THREE.Vector3 | null): void {
+    // 10 Giant Hovering Cosmic Jellyfish!
+    for (const j of this.jellies) {
+      j.phase += dt * 1.65;
+      const pulse = Math.sin(j.phase);
+      if (hole) {
+        const toH = hole.clone().sub(j.pos);
+        const d = toH.length();
+        if (d < 24 && d > 2.0) j.vel.addScaledVector(toH.divideScalar(d), (1 - d / 24) * 20 * dt);
+      }
+      // Gently drift back toward home orbit + bob vertically with pulsing bell!
+      const tx = j.home.x + Math.cos(this.time * 0.28 + j.phase) * 5.2;
+      const tz = j.home.z + Math.sin(this.time * 0.22 + j.phase) * 5.2;
+      const ty = heightAt(tx, tz) + j.baseAlt + Math.sin(j.phase) * 0.75;
+      j.vel.x += (tx - j.pos.x) * 0.5 * dt;
+      j.vel.y += (ty - j.pos.y) * 0.8 * dt;
+      j.vel.z += (tz - j.pos.z) * 0.5 * dt;
+      j.vel.multiplyScalar(Math.exp(-2.2 * dt));
+      j.pos.addScaledVector(j.vel, dt);
+      j.root.position.copy(j.pos);
+      j.bell.scale.set(1 + pulse * 0.16, 1 - pulse * 0.14, 1 + pulse * 0.16);
+      j.tentacles.forEach((tm, idx) => {
+        tm.rotation.x = Math.sin(j.phase * 1.5 + idx) * 0.28;
+        tm.rotation.z = Math.cos(j.phase * 1.3 + idx) * 0.24;
+      });
+    }
+    // 8 Glowing Moon-Bunnies bounding in low-gravity arcs!
+    for (const b of this.bunnies) {
+      b.hopPhase += dt * 3.8;
+      const dP = b.pos.distanceTo(playerPos);
+      if (dP < 6.5) {
+        const away = b.pos.clone().sub(playerPos).setY(0).normalize();
+        b.rotY = lerpAngle(b.rotY, Math.atan2(away.x, away.z), 7 * dt);
+      }
+      const hop = Math.max(0, Math.sin(b.hopPhase));
+      b.vel.y -= 11.5 * dt; // Dreamy low Aether gravity!
+      if (hop > 0.1) {
+        b.pos.x += Math.sin(b.rotY) * (dP < 6.5 ? 5.2 : 2.4) * dt;
+        b.pos.z += Math.cos(b.rotY) * (dP < 6.5 ? 5.2 : 2.4) * dt;
+      }
+      b.pos.addScaledVector(b.vel, dt);
+      const g = heightAt(b.pos.x, b.pos.z);
+      if (b.pos.y < g) { b.pos.y = g; b.vel.multiplyScalar(0.5); b.vel.y = 0; }
+      b.root.position.set(b.pos.x, Math.max(b.pos.y, g + hop * 1.35), b.pos.z);
+      b.root.rotation.y = b.rotY;
+      b.ears.rotation.x = -0.25 + hop * 0.4;
     }
   }
 
@@ -949,9 +1295,23 @@ export class ValleyCreatures {
     }
   }
 
-  private updateSheep(dt: number, playerPos: THREE.Vector3, playerSpeed: number): void {
+  private updateSheep(dt: number, playerPos: THREE.Vector3, playerSpeed: number, hole: THREE.Vector3 | null): void {
     for (const s of this.sheep) {
       s.baaCooldown = Math.max(0, s.baaCooldown - dt);
+      // Swirling Black Hole pulls nearby sheep right off the ground in comedic spiral orbits!
+      if (hole) {
+        const toH = hole.clone().sub(s.pos);
+        const d = toH.length();
+        if (d < 22 && d > 1.8) {
+          s.state = 'flying';
+          const dir = toH.divideScalar(d);
+          const swirl = new THREE.Vector3(-dir.z, 0.35, dir.x).normalize();
+          const pull = (1 - d / 22) * 32 * dt;
+          s.vel.addScaledVector(dir, pull).addScaledVector(swirl, pull * 0.65);
+          s.spin.set(8, 10, -7);
+          if (s.baaCooldown <= 0) { this.sfx.sheepBaa(true, s.pos); s.baaCooldown = 1.6; }
+        }
+      }
       // Regrow sheared wool with a cute spring pop!
       if (s.shearedUntil > 0 && this.time > s.shearedUntil) {
         s.shearedUntil = 0;

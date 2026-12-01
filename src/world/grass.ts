@@ -351,20 +351,69 @@ const srgb = (r: number, g: number, b: number): THREE.Color => new THREE.Color()
 // Cornflower, periwinkle, porcelain blue, violet, poppy and buttercream.
 const PALETTE = [srgb(0.25, 0.43, 0.86), srgb(0.48, 0.54, 0.95), srgb(0.48, 0.69, 0.99), srgb(0.68, 0.46, 0.84), srgb(0.92, 0.35, 0.38), srgb(0.98, 0.90, 0.68)];
 
-export function createMeadow(heightTexture: THREE.Texture, shared: FieldUniforms): THREE.Group {
+export interface Meadow {
+  group: THREE.Group;
+  setPlanet(planet: 'meadow' | 'mars' | 'aether'): void;
+}
+
+const PLANET_GRASS: Record<'meadow' | 'mars' | 'aether', {
+  root: THREE.Color; rootB: THREE.Color; tipA: THREE.Color; tipB: THREE.Color; tipC: THREE.Color;
+  flowers: THREE.Color[];
+}> = {
+  meadow: {
+    root: srgb(0.14, 0.34, 0.15), rootB: srgb(0.23, 0.42, 0.16),
+    tipA: srgb(0.56, 0.76, 0.33), tipB: srgb(0.74, 0.81, 0.38), tipC: srgb(0.37, 0.68, 0.43),
+    flowers: PALETTE,
+  },
+  mars: {
+    root: srgb(0.34, 0.13, 0.08), rootB: srgb(0.45, 0.18, 0.09),
+    tipA: srgb(0.84, 0.42, 0.20), tipB: srgb(0.95, 0.62, 0.26), tipC: srgb(0.68, 0.28, 0.16),
+    flowers: [srgb(1.0, 0.56, 0.22), srgb(1.0, 0.78, 0.32), srgb(0.95, 0.32, 0.26), srgb(0.92, 0.48, 0.68), srgb(1.0, 0.85, 0.45), srgb(0.88, 0.36, 0.18)],
+  },
+  aether: {
+    root: srgb(0.06, 0.18, 0.30), rootB: srgb(0.14, 0.12, 0.34),
+    tipA: srgb(0.24, 0.86, 0.88), tipB: srgb(0.62, 0.42, 0.98), tipC: srgb(0.28, 0.96, 0.68),
+    flowers: [srgb(0.42, 0.98, 1.0), srgb(0.96, 0.48, 1.0), srgb(0.62, 0.56, 1.0), srgb(0.35, 1.0, 0.76), srgb(1.0, 0.64, 0.92), srgb(0.72, 0.92, 1.0)],
+  },
+};
+
+export function createMeadow(heightTexture: THREE.Texture, shared: FieldUniforms): Meadow {
   const group = new THREE.Group();
   group.name = 'meadow';
   const grassUniforms = {
-    uRoot: { value: srgb(0.14, 0.34, 0.15) },
-    uRootB: { value: srgb(0.23, 0.42, 0.16) },
-    uTipA: { value: srgb(0.56, 0.76, 0.33) },
-    uTipB: { value: srgb(0.74, 0.81, 0.38) },
-    uTipC: { value: srgb(0.37, 0.68, 0.43) },
+    uRoot: { value: PLANET_GRASS.meadow.root.clone() },
+    uRootB: { value: PLANET_GRASS.meadow.rootB.clone() },
+    uTipA: { value: PLANET_GRASS.meadow.tipA.clone() },
+    uTipB: { value: PLANET_GRASS.meadow.tipB.clone() },
+    uTipC: { value: PLANET_GRASS.meadow.tipC.clone() },
   };
-  // Dense, detailed blades around the camera.
-  group.add(createLayer({ count: 280_000, tile: 32, baseScale: 0.48, width: 0.046, geometry: bladeGeometry(4), fragment: GRASS_FRAG, seed: 11, extraUniforms: grassUniforms }, heightTexture, shared));
-  // A coarser layer that carries the meadow out to the haze.
-  group.add(createLayer({ count: 205_000, tile: 140, baseScale: 0.51, width: 0.113, inner: 13, skyNormal: 0.2, geometry: bladeGeometry(2), fragment: GRASS_FRAG, seed: 12, extraUniforms: grassUniforms }, heightTexture, shared));
-  group.add(createLayer({ count: 19_000, tile: 70, baseScale: 1, width: 1, flower: true, geometry: flowerGeometry(), fragment: FLOWER_FRAG, seed: 23 }, heightTexture, shared));
-  return group;
+  // FPS-optimized lush blades: wider blades at lean triangle budget for locked 60 FPS!
+  const near = createLayer({ count: 80_000, tile: 32, baseScale: 0.50, width: 0.068, geometry: bladeGeometry(3), fragment: GRASS_FRAG, seed: 11, extraUniforms: grassUniforms }, heightTexture, shared);
+  const far = createLayer({ count: 65_000, tile: 140, baseScale: 0.52, width: 0.155, inner: 13, skyNormal: 0.2, geometry: bladeGeometry(2), fragment: GRASS_FRAG, seed: 12, extraUniforms: grassUniforms }, heightTexture, shared);
+  const flowers = createLayer({ count: 6_500, tile: 70, baseScale: 1.12, width: 1, flower: true, geometry: flowerGeometry(), fragment: FLOWER_FRAG, seed: 23 }, heightTexture, shared);
+  group.add(near, far, flowers);
+
+  // Share the live colour uniform objects across near & far grass layers so planet switches are instant!
+  for (const m of [near, far]) {
+    const u = (m.material as THREE.ShaderMaterial).uniforms;
+    u['uRoot'] = grassUniforms.uRoot;
+    u['uRootB'] = grassUniforms.uRootB;
+    u['uTipA'] = grassUniforms.uTipA;
+    u['uTipB'] = grassUniforms.uTipB;
+    u['uTipC'] = grassUniforms.uTipC;
+  }
+  const flowerPaletteUniform = (flowers.material as THREE.ShaderMaterial).uniforms['uPalette']!;
+
+  return {
+    group,
+    setPlanet(planet) {
+      const p = PLANET_GRASS[planet];
+      grassUniforms.uRoot.value.copy(p.root);
+      grassUniforms.uRootB.value.copy(p.rootB);
+      grassUniforms.uTipA.value.copy(p.tipA);
+      grassUniforms.uTipB.value.copy(p.tipB);
+      grassUniforms.uTipC.value.copy(p.tipC);
+      flowerPaletteUniform.value = p.flowers;
+    },
+  };
 }

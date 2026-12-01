@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { ParticleSystem } from './particles.ts';
 import type { Post } from './post.ts';
 import { MAX_BLASTS, type FieldUniforms } from '../world/grass.ts';
-import { valueNoise } from '../util.ts';
+import { Spring } from '../util.ts';
 import { heightAt } from '../world/terrain.ts';
 
 const rand = (a: number, b: number): number => a + Math.random() * (b - a);
@@ -89,15 +89,20 @@ const RING_FRAG = /* glsl */ `
  * blasts. Everything that makes a hit feel like a hit.
  */
 export class Effects {
-  glow = new ParticleSystem(9000, 'glow');
-  smoke = new ParticleSystem(5000, 'smoke');
-  private trauma = 0;
-  private shakeTime = 0;
+  glow = new ParticleSystem(5000, 'glow');
+  smoke = new ParticleSystem(2400, 'smoke');
+  private sx = new Spring(0, 175, 18);
+  private sy = new Spring(0, 165, 17);
+  private sr = new Spring(0, 145, 16);
+  private fovSpring = new Spring(0, 130, 15);
   private hitstop = 0;
   private slowMoTarget = 0;
   private slowMo = 0;
   private solarGlowTarget = 0;
   private solarGlow = 0;
+  private warpTarget = 0;
+  private warp = 0;
+  private elapsed = 0;
   private flashes: Flash[] = [];
   private rings: Ring[] = [];
   private decals: Decal[] = [];
@@ -106,14 +111,17 @@ export class Effects {
   private aberration = 0;
   private screenFlash = 0;
   private flashCol = new THREE.Color(1, 0.92, 0.75);
-  private fovKick = 0;
+  readonly fogTint = new THREE.Color(0.55, 0.45, 0.85);
+  fogBoost = 0;
+  fogBlend = 0;
   readonly shakeOffset = new THREE.Vector3();
   readonly shakeRot = new THREE.Euler();
   private scorchTexture: THREE.Texture;
 
   constructor(private scene: THREE.Scene, private post: Post, private field: FieldUniforms) {
     scene.add(this.glow.points, this.smoke.points);
-    for (let i = 0; i < 6; i++) {
+    // Keep flash light pool lean (3 PointLights) so PBR fragment shaders stay fast at 60 FPS!
+    for (let i = 0; i < 3; i++) {
       const light = new THREE.PointLight(0xffaa55, 0, 22, 1.6);
       light.visible = true;
       scene.add(light);
@@ -122,18 +130,34 @@ export class Effects {
     this.scorchTexture = makeScorchTexture();
   }
 
-  /** 0..1.4, squared for the actual shake so small hits stay crisp and huge hits rattle the world. */
-  shake(amount: number): void { this.trauma = Math.min(1.45, this.trauma + amount); }
+  /** Silky iOS-spring camera recoil impulse (gentle, elastic, zero harsh jitter!). */
+  shake(amount: number): void {
+    const a = Math.min(1.0, Math.max(0, amount));
+    const dir = Math.random() < 0.5 ? 1 : -1;
+    this.sx.velocity += dir * a * 0.42;
+    this.sy.velocity -= a * 0.55;
+    this.sr.velocity += dir * a * 0.14;
+  }
 
-  /** Distance-attenuated rumble for collapsing buildings & distant blasts. */
+  /** Distance-attenuated spring settle for collapsing buildings & distant blasts. */
   shakeAt(pos: THREE.Vector3, listener: THREE.Vector3, amount: number, reach = 42): void {
     const d = pos.distanceTo(listener);
     if (d >= reach) return;
     const fall = 1 - d / reach;
-    this.shake(amount * fall * fall);
+    this.shake(amount * fall * fall * 0.75);
   }
 
-  freeze(seconds: number): void { this.hitstop = Math.max(this.hitstop, seconds * 0.65); }
+  /** Swell a subtle colored atmospheric fog mist whenever a dramatic spell or Black Hole fires! */
+  fogBurst(densityBoost: number, colour: THREE.ColorRepresentation = 0x8a72c8, blend = 0.45): void {
+    this.fogBoost = Math.min(0.022, Math.max(this.fogBoost, densityBoost));
+    this.fogBlend = Math.min(0.75, Math.max(this.fogBlend, blend));
+    this.fogTint.set(colour);
+  }
+
+  /** Relativistic Black Hole portal warp tunnel strength (0..1). */
+  setWarp(amount: number): void { this.warpTarget = Math.max(0, Math.min(1, amount)); }
+
+  freeze(seconds: number): void { this.hitstop = Math.max(this.hitstop, seconds * 0.5); }
 
   /** Smooth time dilation (0 = normal, 1 = precision Cleave slow-mo). */
   setSlowMo(amount: number): void { this.slowMoTarget = Math.max(0, Math.min(1, amount)); }
@@ -143,20 +167,20 @@ export class Effects {
 
   /** Game time scale: slows smoothly for Cleave precision aiming or briefly on heavy impacts. */
   timeScale(): number {
-    const hitScale = this.hitstop > 0 ? 0.22 : 1;
+    const hitScale = this.hitstop > 0 ? 0.28 : 1;
     const slowScale = 1 - this.slowMo * 0.84; // down to 0.16x while aiming Cleave!
     return Math.min(hitScale, slowScale);
   }
 
   punch(zoom: number, aberration: number, flash = 0, fov = 0, colour?: THREE.ColorRepresentation): void {
-    this.zoom = Math.max(this.zoom, zoom);
-    this.aberration = Math.max(this.aberration, aberration);
+    this.zoom = Math.max(this.zoom, zoom * 0.65);
+    this.aberration = Math.max(this.aberration, aberration * 0.55);
     if (flash >= this.screenFlash && colour !== undefined) this.flashCol.set(colour);
-    this.screenFlash = Math.max(this.screenFlash, flash);
-    this.fovKick = Math.max(this.fovKick, fov);
+    this.screenFlash = Math.max(this.screenFlash, flash * 0.85);
+    this.fovSpring.velocity += fov * 3.8;
   }
 
-  fov(): number { return this.fovKick; }
+  fov(): number { return Math.max(-0.12, Math.min(0.45, this.fovSpring.value)); }
 
   light(pos: THREE.Vector3, colour: THREE.ColorRepresentation, intensity: number, life: number, distance = 22): void {
     let f = this.flashes.find((x) => x.t >= x.life) ?? this.flashes.reduce((a, b) => (a.t / a.life > b.t / b.life ? a : b));
@@ -298,30 +322,38 @@ export class Effects {
   // ---- per frame -----------------------------------------------------------
 
   update(realDt: number, dt: number, camera: THREE.Camera): void {
+    this.elapsed += realDt;
     this.hitstop = Math.max(0, this.hitstop - realDt);
     this.slowMo += (this.slowMoTarget - this.slowMo) * (1 - Math.exp(-realDt * (this.slowMoTarget > this.slowMo ? 14 : 18)));
     this.solarGlow += (this.solarGlowTarget - this.solarGlow) * (1 - Math.exp(-realDt * 8));
+    this.warp += (this.warpTarget - this.warp) * (1 - Math.exp(-realDt * (this.warpTarget > this.warp ? 10 : 5.5)));
     this.glow.update(dt);
     this.smoke.update(dt);
 
-    this.trauma = Math.max(0, this.trauma - realDt * 1.45);
-    this.shakeTime += realDt * 32;
-    const s = this.trauma * this.trauma;
-    const n = (o: number): number => (valueNoise(this.shakeTime + o, o * 3.7) * 2 - 1);
-    this.shakeOffset.set(n(1) * 0.42 * s, n(2) * 0.42 * s, n(3) * 0.24 * s);
-    this.shakeRot.set(n(4) * 0.068 * s, n(5) * 0.068 * s, n(6) * 0.11 * s);
+    // Silky iOS-27 spring camera recoil (fluid elastic settle, gently clamped — never nauseating!)
+    const ox = Math.max(-0.075, Math.min(0.075, this.sx.update(realDt)));
+    const oy = Math.max(-0.085, Math.min(0.085, this.sy.update(realDt)));
+    const rr = Math.max(-0.016, Math.min(0.016, this.sr.update(realDt)));
+    this.fovSpring.update(realDt);
+    this.shakeOffset.set(ox, oy, Math.abs(oy) * -0.18);
+    this.shakeRot.set(oy * 0.14, ox * -0.09, rr);
 
-    this.zoom = Math.max(0, this.zoom - realDt * 3.2);
-    this.aberration = Math.max(0, this.aberration - realDt * 3.4);
-    this.screenFlash = Math.max(0, this.screenFlash - realDt * 4.2);
-    this.fovKick *= Math.exp(-realDt * 6);
+    // Smooth atmospheric event fog dissipation!
+    this.fogBoost *= Math.exp(-realDt * 1.45);
+    this.fogBlend *= Math.exp(-realDt * 1.35);
+
+    this.zoom = Math.max(0, this.zoom - realDt * 3.0);
+    this.aberration = Math.max(0, this.aberration - realDt * 3.2);
+    this.screenFlash = Math.max(0, this.screenFlash - realDt * 3.8);
     const u = this.post.impact.uniforms;
     u['uZoom']!.value = this.zoom;
-    u['uAberration']!.value = this.aberration + s * 0.45;
+    u['uAberration']!.value = this.aberration;
     u['uFlash']!.value = this.screenFlash;
     (u['uFlashColour']!.value as THREE.Color).copy(this.flashCol);
     u['uTimeSlow']!.value = this.slowMo;
     u['uSolarGlow']!.value = this.solarGlow;
+    u['uWarp']!.value = this.warp;
+    u['uTime']!.value = this.elapsed;
 
     for (const f of this.flashes) {
       if (f.t >= f.life) { f.light.intensity = 0; continue; }

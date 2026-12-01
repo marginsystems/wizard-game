@@ -10,6 +10,7 @@ const SPELL_GLOW: Record<SpellKind | 'idle', THREE.Color> = {
   meteor: new THREE.Color(1.0, 0.72, 0.22),
   zenith: new THREE.Color(1.0, 0.88, 0.28),
   bolt: new THREE.Color(0.58, 0.88, 1.0),
+  blackhole: new THREE.Color(0.76, 0.36, 1.0),
 };
 
 /**
@@ -145,7 +146,6 @@ export class FirstPersonStaff {
   private halo: THREE.Mesh;
   private haloMat: THREE.MeshBasicMaterial;
   private tip: THREE.Object3D;
-  private light: THREE.PointLight;
 
   private showSpring = new Spring(0, 140, 20);
   private swayX = 0;
@@ -182,10 +182,6 @@ export class FirstPersonStaff {
     });
     this.pivot.add(built.group);
     this.root.add(this.pivot);
-
-    this.light = new THREE.PointLight(0x8fd8ff, 1.4, 3.2, 1.8);
-    this.light.position.copy(this.tip.position).multiplyScalar(0.56).add(new THREE.Vector3(0, -0.34, 0));
-    this.pivot.add(this.light);
 
     this.root.visible = false;
     camera.add(this.root);
@@ -315,6 +311,13 @@ export class FirstPersonStaff {
         py += 0.06 * recoil + jitter * 0.6;
         pz -= 0.24 * recoil;
         rx -= 0.4 * recoil;
+      } else if (this.castSpell === 'blackhole') {
+        // Hypnotic circular staff twirl as the event horizon tears open!
+        const env = Math.sin(k * Math.PI);
+        px += Math.cos(k * Math.PI * 2) * 0.14 * env;
+        py += Math.sin(k * Math.PI * 2) * 0.12 * env;
+        pz -= 0.18 * env;
+        rz += Math.sin(k * Math.PI * 2) * 0.55 * env;
       }
       if (this.castT >= 1) this.castSpell = null;
     }
@@ -343,8 +346,5 @@ export class FirstPersonStaff {
     this.halo.rotation.z += dt * (1.8 + energy * 8);
     this.halo.rotation.x = Math.PI * 0.36 + Math.sin(this.time * 1.9) * 0.25;
     this.halo.scale.setScalar(1 + energy * 0.55 + Math.sin(this.time * 6) * 0.05);
-
-    this.light.color.copy(this.glowCol);
-    this.light.intensity = 1.2 + energy * 4.0;
   }
 }
