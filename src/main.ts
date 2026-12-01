@@ -102,11 +102,11 @@ async function main(): Promise<void> {
   const post = createPost(renderer, scene, camera);
   const fx = new Effects(scene, post, field);
   const sfx = new Sfx();
-  const creatures = new ValleyCreatures(fx, sfx);
-  scene.add(creatures.group);
   const chunks = new Chunks(physics, fx, sfx);
   chunks.addBuildings(town.buildings);
   scene.add(chunks.group);
+  const creatures = new ValleyCreatures(fx, sfx, chunks);
+  scene.add(creatures.group);
   const props = new Destructibles(kit, physics, fx, sfx, chunks);
   {
     const mats = new Set<THREE.Material>();
@@ -154,8 +154,15 @@ async function main(): Promise<void> {
 
   // ---- menu ----------------------------------------------------------------
   const menu = $('menu'), hudEl = $('hud'), camWrap = $('cam-wrap'), status = $('menu-status');
+  const hintSky = $('hint-sky'), hintSound = $('hint-sound');
   let playing = false;
   let handMode = false;
+  let startingCamera = false;
+  const syncSoundHint = (): void => {
+    hintSound.classList.toggle('muted', sfx.muted);
+    hintSound.innerHTML = sfx.muted ? '<b>M</b> muted' : '<b>M</b> sound';
+  };
+  syncSoundHint();
   // Camera inset size: H cycles small, medium, large, hidden (remembered).
   const CAM_SIZES = ['s', 'm', 'l', 'off'] as const;
   type CamSize = typeof CAM_SIZES[number];
@@ -168,29 +175,45 @@ async function main(): Promise<void> {
   };
   applyCamSize();
   camWrap.classList.add('off');
+  const openMenu = (): void => {
+    playing = false;
+    menu.classList.remove('hidden');
+    if (document.pointerLockElement) {
+      try { document.exitPointerLock(); } catch { /* ignore */ }
+    }
+  };
   const begin = async (withHand: boolean): Promise<void> => {
     sfx.unlock();
     sfx.chime();
-    input.lock();
-    playing = true;
-    menu.classList.add('hidden');
-    hudEl.classList.remove('hidden');
     if (withHand && !tracker.running) {
-      status.classList.remove('show');
+      if (startingCamera) return;
+      startingCamera = true;
+      status.textContent = 'Opening webcam & loading hand tracker…';
+      status.classList.add('show');
       try {
         await tracker.start();
         handMode = true;
+        status.classList.remove('show');
         camWrap.classList.toggle('off', !showCam);
         if (!player.firstPerson) player.toggleView();
       } catch (e) {
         handMode = false;
         status.textContent = `Camera unavailable: ${e instanceof Error ? e.message : String(e)}. Mouse and keys still work.`;
         status.classList.add('show');
+      } finally {
+        startingCamera = false;
       }
     } else if (withHand) {
       handMode = true;
       camWrap.classList.toggle('off', !showCam);
+    } else {
+      handMode = false;
+      camWrap.classList.add('off');
     }
+    playing = true;
+    menu.classList.add('hidden');
+    hudEl.classList.remove('hidden');
+    input.lock();
   };
   const handSeg = $('hand-seg');
   const showHand = (): void => {
@@ -214,6 +237,7 @@ async function main(): Promise<void> {
   const moodPills = $('mood-pills');
   const syncMoodPills = (m: SkyMood): void => {
     for (const b of moodPills.querySelectorAll<HTMLButtonElement>('button')) b.setAttribute('aria-checked', String(b.dataset.mood === m));
+    hintSky.innerHTML = `<b>T</b> ${m}`;
   };
   for (const b of moodPills.querySelectorAll<HTMLButtonElement>('button')) {
     b.addEventListener('click', () => {
@@ -225,10 +249,14 @@ async function main(): Promise<void> {
   $('play-hand').addEventListener('click', () => { void begin(true); });
   $('play-mouse').addEventListener('click', () => { void begin(false); });
   document.addEventListener('pointerlockchange', () => {
-    if (!document.pointerLockElement && playing) {
+    // In hand tracking mode, losing pointer lock (e.g. OS popup) keeps hand casting active; Esc opens menu.
+    if (!document.pointerLockElement && playing && !handMode && !startingCamera) {
       playing = false;
       menu.classList.remove('hidden');
     }
+  });
+  addEventListener('keydown', (e) => {
+    if (e.code === 'Escape' && playing && !document.pointerLockElement) openMenu();
   });
   canvas.addEventListener('click', () => { if (playing && !input.locked) input.lock(); });
 
@@ -378,7 +406,11 @@ async function main(): Promise<void> {
         fx.punch(0.22, 0.35, 0.12, 0.08, 0xb8eeff);
         hud.banner('Valley Restored', '#8fd8ff');
       }
-      if (input.wasPressed('KeyM')) sfx.toggleMute();
+      if (input.wasPressed('KeyM')) {
+        sfx.toggleMute();
+        syncSoundHint();
+        hud.banner(sfx.muted ? 'Sound Muted' : 'Sound On', sfx.muted ? '#ff9f87' : '#8fd8ff');
+      }
       if (input.wasPressed('KeyJ')) { tracker.swapHand(); pendingGestures.length = 0; showHand(); hud.banner(`${tracker.castingHand} hand`); }
       if (input.wasPressed('KeyH')) {
         camSize = CAM_SIZES[(CAM_SIZES.indexOf(camSize) + 1) % CAM_SIZES.length]!;

@@ -60,7 +60,7 @@ interface Voice { src: AudioBufferSourceNode; gain: GainNode; end: number }
 interface PlayOptions { gain?: number; rate?: number; at?: THREE.Vector3; delay?: number; minDistanceGain?: number }
 
 function readMuted(): boolean {
-  try { return localStorage.getItem(MUTE_KEY) !== '0'; } catch { return true; }
+  try { return localStorage.getItem(MUTE_KEY) === '1'; } catch { return false; }
 }
 
 function writeMuted(m: boolean): void {

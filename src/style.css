@@ -244,7 +244,8 @@ html, body {
   font-size: 11px;
   color: var(--ink-dim);
 }
-#hints span { background: var(--glass); padding: 5px 8px; border-radius: 7px; backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
+#hints span { background: var(--glass); padding: 5px 8px; border-radius: 7px; backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); transition: opacity 220ms ease, color 220ms ease; }
+#hints span.muted { opacity: 0.55; color: #ff9f87; }
 #hints b { color: var(--ink); margin-right: 3px; }
 
 #cam-wrap {
@@ -274,9 +275,10 @@ html, body {
 }
 #cut-draw.on { opacity: 1; }
 #cut-draw path { fill: none; stroke-linecap: round; }
-#cut-draw .glow { stroke: rgba(125, 222, 255, 0.85); stroke-width: 18; filter: blur(6px); }
+#cut-draw .glow { stroke: rgba(125, 222, 255, 0.88); stroke-width: 18; filter: blur(6px); animation: cutPulse 0.7s ease-in-out infinite; }
 #cut-draw .core { stroke: #ffffff; stroke-width: 4; }
 #cut-draw circle { fill: #d8f6ff; }
+@keyframes cutPulse { 0%, 100% { stroke-width: 16; opacity: 0.78; } 50% { stroke-width: 22; opacity: 1; } }
 #stick {
   position: absolute;
   right: 28px;

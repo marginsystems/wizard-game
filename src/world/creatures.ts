@@ -5,6 +5,7 @@ import type { Effects } from '../fx/effects.ts';
 import { randomInSphere } from '../fx/effects.ts';
 import type { Sfx } from '../audio.ts';
 import type { SpellKind } from '../hand/gestures.ts';
+import type { Chunks } from '../chunks.ts';
 
 export interface CreatureEvent {
   banner: string;
@@ -90,7 +91,7 @@ export class ValleyCreatures {
   private guardian: Guardian;
   private time = 0;
 
-  constructor(private fx: Effects, private sfx: Sfx) {
+  constructor(private fx: Effects, private sfx: Sfx, private chunks: Chunks) {
     this.group.name = 'creatures';
     const rand = mulberry32(2026);
     this.spawnSheep(rand);
@@ -482,12 +483,20 @@ export class ValleyCreatures {
       this.fx.chips(g.pos.clone().add(new THREE.Vector3(0, 2.2, 0)), new THREE.Color(0.55, 0.57, 0.58), 24, 10);
       if (g.hp <= 0) {
         g.state = 'dead';
+        // Burst the Guardian's massive stone torso, head & fists into real tumbling physics chunks!
+        const stoneCol = new THREE.Color(0.46, 0.50, 0.44);
+        const bodyParts: THREE.Object3D[] = [g.head, g.leftArm, g.rightArm, g.leftLeg, g.rightLeg, g.torso];
+        for (const piece of bodyParts) {
+          const vel = randomInSphere(new THREE.Vector3(), 9).add(new THREE.Vector3(0, 8 + Math.random() * 6, 0));
+          const ang = randomInSphere(new THREE.Vector3(), 7);
+          this.chunks.spawnObject(piece, 'stone', stoneCol, vel, ang);
+        }
         g.root.visible = false;
         this.sfx.guardianStomp(g.pos);
         this.sfx.fanfare();
         this.fx.fireBurst(g.pos.clone().add(new THREE.Vector3(0, 2.2, 0)), 5.5);
         this.fx.sparks(g.pos.clone().add(new THREE.Vector3(0, 2.5, 0)), new THREE.Color(1.2, 3.2, 6.0), 80, 16, 0.38, 6);
-        this.fx.shake(0.85);
+        this.fx.shake(0.95);
         this.onEvent?.({ banner: 'GUARDIAN FELLED!', colour: '#8fd8ff' });
       } else {
         const wasSleep = g.state === 'sleep';
