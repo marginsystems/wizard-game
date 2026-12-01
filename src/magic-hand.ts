@@ -30,6 +30,8 @@ export class MagicHand {
   private joints: THREE.InstancedMesh;
   private bones: THREE.InstancedMesh;
   private glow: THREE.Sprite;
+  private runeRing: THREE.Mesh;
+  private runeRingMat: THREE.MeshBasicMaterial;
   private jointMat: THREE.MeshBasicMaterial;
   private boneMat: THREE.MeshBasicMaterial;
   private glowMat: THREE.SpriteMaterial;
@@ -38,6 +40,7 @@ export class MagicHand {
   private opacity = new Spring(0, 140, 22);
   private colour = new THREE.Color().copy(POSE_RGB.other);
   private charge = 0;
+  private spin = 0;
   private hasPose = false;
 
   constructor(camera: THREE.Camera) {
@@ -49,8 +52,19 @@ export class MagicHand {
     this.bones = new THREE.InstancedMesh(cyl, this.boneMat, BONES.length);
     this.glowMat = new THREE.SpriteMaterial({ map: glowTexture(), color: 0xffffff, transparent: true, blending: THREE.AdditiveBlending, depthTest: false, depthWrite: false });
     this.glow = new THREE.Sprite(this.glowMat);
-    for (const o of [this.joints, this.bones, this.glow]) { o.frustumCulled = false; o.renderOrder = 50; }
-    this.group.add(this.bones, this.joints, this.glow);
+    this.runeRingMat = new THREE.MeshBasicMaterial({
+      map: runeRingTexture(),
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthTest: false,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.runeRing = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), this.runeRingMat);
+    for (const o of [this.joints, this.bones, this.glow, this.runeRing]) { o.frustumCulled = false; o.renderOrder = 50; }
+    this.group.add(this.bones, this.joints, this.glow, this.runeRing);
     this.group.visible = false;
     camera.add(this.group);
   }
@@ -106,6 +120,16 @@ export class MagicHand {
     this.glow.scale.setScalar(0.12 + this.charge * 0.22);
     this.glowMat.color.copy(this.colour).multiplyScalar(0.35 + this.charge * 0.9);
     this.glowMat.opacity = o;
+
+    // Rotating arcane rune ring hovering over the spectral palm when a spell pose is primed!
+    const primed = pose !== 'other';
+    this.spin += dt * (1.2 + this.charge * 6.5);
+    this.runeRing.position.copy(palm).add(new THREE.Vector3(0, 0, -0.02));
+    this.runeRing.rotation.set(0, 0, this.spin);
+    const ringScale = (primed ? 0.14 : 0.08) + this.charge * 0.14;
+    this.runeRing.scale.setScalar(ringScale);
+    this.runeRingMat.color.copy(this.colour).multiplyScalar(0.55 + this.charge * 0.85);
+    this.runeRingMat.opacity = o * (primed ? 0.42 + this.charge * 0.55 : 0.12);
   }
 
   private palmLocal(out: THREE.Vector3): THREE.Vector3 {
@@ -135,5 +159,29 @@ function glowTexture(): THREE.Texture {
   grad.addColorStop(1, 'rgba(255,255,255,0)');
   g.fillStyle = grad;
   g.fillRect(0, 0, 64, 64);
+  return new THREE.CanvasTexture(c);
+}
+
+function runeRingTexture(): THREE.Texture {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const g = c.getContext('2d')!;
+  const cx = 64, cy = 64;
+  g.strokeStyle = 'rgba(255,255,255,0.92)';
+  g.lineWidth = 2.6;
+  g.beginPath(); g.arc(cx, cy, 52, 0, Math.PI * 2); g.stroke();
+  g.lineWidth = 1.4;
+  g.setLineDash([8, 6]);
+  g.beginPath(); g.arc(cx, cy, 42, 0, Math.PI * 2); g.stroke();
+  g.setLineDash([]);
+  // Subtle arcane ticks around the ring
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    const r0 = i % 3 === 0 ? 44 : 47;
+    g.beginPath();
+    g.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0);
+    g.lineTo(cx + Math.cos(a) * 56, cy + Math.sin(a) * 56);
+    g.stroke();
+  }
   return new THREE.CanvasTexture(c);
 }

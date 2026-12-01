@@ -293,6 +293,14 @@ export class Player {
     if (spell) this.staffGlowCol.setHex(SPELL_HEX[spell]);
   }
 
+  /** Launch the wizard upward/outward (e.g. giant bouncy fairy mushroom or Guardian slam). */
+  launch(vel: THREE.Vector3, featherSec = 2.6): void {
+    this.velocity.copy(vel);
+    this.grounded = false;
+    this.wasGrounded = false;
+    if (featherSec > 0) this.featherFallUntil = Math.max(this.featherFallUntil, this.time + featherSec);
+  }
+
   horizSpeed(): number {
     return Math.hypot(this.velocity.x, this.velocity.z);
   }

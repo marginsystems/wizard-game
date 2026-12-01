@@ -21,6 +21,9 @@ export class Hud {
   private comboCount = 0;
   private comboUntil = 0;
   private crosshair = document.getElementById('crosshair')!;
+  private bossBar = document.getElementById('boss-bar')!;
+  private bossPips = [...document.querySelectorAll<HTMLElement>('#boss-bar .boss-pips i')];
+  private lastBossHp = -1;
   private chargeRing = document.getElementById('charge-ring')!;
   private chargeFill = this.chargeRing.querySelector<SVGCircleElement>('.fill')!;
   private gestureCue = document.getElementById('gesture-cue')!;
@@ -112,6 +115,26 @@ export class Hud {
     this.castName.classList.add('show');
     clearTimeout(this.nameTimer);
     this.nameTimer = window.setTimeout(() => this.castName.classList.remove('show'), 1100);
+  }
+
+  /** Update reactive crosshair tint/shape based on what the player is aiming at. */
+  setTarget(kind: 'boss' | 'crystal' | 'creature' | 'hit' | ''): void {
+    if (this.crosshair.dataset.target !== kind) this.crosshair.dataset.target = kind;
+  }
+
+  /** Show and animate the Ancient Stone Guardian HP bar while awakened. */
+  setBoss(awake: boolean, hp: number): void {
+    this.bossBar.classList.toggle('on', awake && hp > 0);
+    if (hp !== this.lastBossHp) {
+      if (this.lastBossHp > 0 && hp < this.lastBossHp && awake) {
+        this.bossBar.classList.remove('hit');
+        void this.bossBar.offsetWidth;
+        this.bossBar.classList.add('hit');
+        setTimeout(() => this.bossBar.classList.remove('hit'), 260);
+      }
+      this.lastBossHp = hp;
+      this.bossPips.forEach((pip, i) => pip.classList.toggle('full', i < hp));
+    }
   }
 
   /** Increment the destruction chain counter when structures or props shatter! */

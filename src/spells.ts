@@ -6,7 +6,7 @@ import type { Effects } from './fx/effects.ts';
 import { randomInSphere } from './fx/effects.ts';
 import type { Sfx } from './audio.ts';
 import type { SpellKind } from './hand/gestures.ts';
-import { heightAt } from './world/terrain.ts';
+import { heightAt, STREAM_HALF_WIDTH, streamInfo } from './world/terrain.ts';
 import { type Kit, piece } from './world/kit.ts';
 import { partsOf, shatterParts } from './slice.ts';
 
@@ -543,6 +543,7 @@ export class Spells {
     this.fx.ring(at.clone().setY(heightAt(at.x, at.z) + 0.15), new THREE.Vector3(0, 1, 0), new THREE.Color(3, 1.4, 0.4), 0.5, radius * 1.6, 0.5, 0.3);
     this.fx.scorch(at, radius * 0.45);
     this.fx.blast(at.x, at.z, radius * 1.7, 1.4);
+    this.waterSpray(at, radius * 0.9);
     this.fx.shake(0.55 * strength);
     this.fx.freeze(0.07);
     this.fx.punch(0.5, 0.9, 0.08, 0.22, 0xffaa55);
@@ -713,6 +714,7 @@ export class Spells {
     this.fx.ring(at.clone().setY(at.y + 0.6), up, new THREE.Color(3.5, 1.6, 0.5), 1, radius * 2.6, 0.7, 0.25);
     this.fx.ring(at.clone().setY(at.y + 0.8), up, new THREE.Color(1.6, 1.2, 1), 1, radius * 4, 1.1, 0.12);
     this.fx.blast(at.x, at.z, radius * 3, 2.2, 2.4);
+    this.waterSpray(at, radius * 1.4);
     this.fx.shake(1);
     this.fx.freeze(0.12);
     this.fx.punch(0.9, 1.5, 0.16, 0.45);
@@ -1114,6 +1116,60 @@ export class Spells {
         return true;
       },
     });
+  }
+
+  /** Chain-reaction crystalline blast triggered when shattering a volatile Arcane Crystal. */
+  arcaneNova(at: THREE.Vector3, radius = 10.5): void {
+    const floor = at.clone().setY(heightAt(at.x, at.z) + 0.18);
+    this.fx.light(at.clone().add(new THREE.Vector3(0, 1.8, 0)), 0xd878ff, 460, 0.75, radius * 3.8);
+    this.fx.ring(floor, new THREE.Vector3(0, 1, 0), new THREE.Color(3.6, 1.0, 4.8), 0.6, radius * 1.9, 0.55, 0.25);
+    this.fx.ring(floor.clone().add(new THREE.Vector3(0, 0.25, 0)), new THREE.Vector3(0, 1, 0), new THREE.Color(0.9, 3.0, 5.0), 0.4, radius * 1.35, 0.42, 0.22);
+    this.fx.sigil(floor, new THREE.Color(2.6, 1.1, 4.4), 1.4, radius * 0.9, 0.7);
+    this.fx.sparks(at, new THREE.Color(3.8, 1.2, 5.2), 68, 16, 0.4, 8);
+    this.fx.sparks(at, new THREE.Color(0.9, 3.4, 5.4), 44, 13, 0.35, 5);
+    this.fx.blast(at.x, at.z, radius * 1.9, 1.6);
+    this.fx.shake(0.68);
+    this.fx.freeze(0.065);
+    this.fx.punch(0.55, 0.95, 0.09, 0.24, 0xd896ff);
+    this.waterSpray(at, radius);
+    this.breakChunks(at, radius * 1.25, new THREE.Vector3(2.8, 2.8, 2.8), 11, 2);
+    for (const b of this.props.bodiesNear(at, radius * 1.6)) {
+      if (b.kind === 'chunk' || !this.props.isLive(b)) continue;
+      const c = this.props.centreOf(b);
+      const off = c.clone().sub(at);
+      const d = off.length();
+      const fall = 1 - Math.min(1, d / (radius * 1.6));
+      const dir = off.normalize();
+      dir.y = Math.abs(dir.y) + 0.68;
+      dir.normalize();
+      const dv = dir.multiplyScalar(12 + 16 * fall);
+      if (b.kind === 'prop' && d < radius * 0.95) this.props.shatter(b.ref as Prop, dv, 8 + 6 * fall, 7);
+      else this.props.push(b, dv.multiplyScalar(0.9), 3);
+    }
+  }
+
+  /** Tall white spray fountain whenever an explosion hits the meadow stream! */
+  private waterSpray(at: THREE.Vector3, radius: number): void {
+    const info = streamInfo(at.x, at.z);
+    if (info.d > STREAM_HALF_WIDTH + radius * 0.55) return;
+    this.sfx.splash(Math.min(1.3, 0.6 + radius * 0.06), at);
+    const waterY = heightAt(at.x, at.z) + 0.3;
+    const count = Math.min(55, Math.round(22 + radius * 2.5));
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const r = Math.random() * Math.min(3.5, radius * 0.35);
+      this.fx.smoke.spawn({
+        pos: new THREE.Vector3(at.x + Math.cos(a) * r, waterY, at.z + Math.sin(a) * r),
+        vel: new THREE.Vector3(Math.cos(a) * (1.8 + Math.random() * 3.5), 7 + Math.random() * (6 + radius * 0.5), Math.sin(a) * (1.8 + Math.random() * 3.5)),
+        life: 0.75 + Math.random() * 0.55,
+        size: 0.35 + Math.random() * 0.3,
+        sizeEnd: 0.9,
+        colour: new THREE.Color(0.84, 0.95, 1.0),
+        alpha: 0.72,
+        gravity: 15,
+        drag: 0.8,
+      });
+    }
   }
 }
 

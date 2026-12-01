@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { Physics, RAPIER } from './physics.ts';
-import { buildTerrain, commitGrass, heightAt } from './world/terrain.ts';
+import { buildTerrain, commitGrass, heightAt, STREAM_HALF_WIDTH, streamInfo } from './world/terrain.ts';
 import { Ground } from './world/ground.ts';
 import { setupSky, type SkyMood } from './world/sky.ts';
 import { loadKits, loadTrimAtlas } from './world/kit.ts';
@@ -128,6 +128,8 @@ async function main(): Promise<void> {
   chunks.onBreak = (pieces) => hud.addBreak(pieces, now);
   chunks.onCollapse = (at, extent) => fx.shakeAt(at, camera.position, Math.min(0.65, extent * 0.085), 55);
   creatures.onEvent = (ev) => hud.banner(ev.banner, ev.colour);
+  creatures.onPlayerLaunch = (vel, feather) => player.launch(vel, feather);
+  creatures.onCrystalNova = (at) => spells.arcaneNova(at);
   const input = new Input(canvas);
   const tracker = new HandTracker();
   const gestures = new GestureRecognizer();
@@ -341,10 +343,14 @@ async function main(): Promise<void> {
   const menuCamMat = new THREE.Matrix4();
   let keyZenithHold = 0;
   let keyZenithHeld = false;
+  let wasDrawingCut = false;
   let windmillShattered = false;
   let chimneyTimer = 0;
   let moteTimer = 0;
   let stepDustTimer = 0;
+  let splashTimer = 0;
+  const aimCheckDir = new THREE.Vector3();
+  const petalCol = new THREE.Color(1.6, 1.15, 1.35);
   const CHARGE_COL: Record<SpellKind, THREE.Color> = {
     cleave: new THREE.Color(0.7, 2.2, 4.0),
     fireball: new THREE.Color(4.2, 1.7, 0.35),
@@ -480,6 +486,10 @@ async function main(): Promise<void> {
       hud.drawCut(null);
     }
     const drawingCut = !!(handDraw || mouseCut);
+    if (drawingCut !== wasDrawingCut) {
+      wasDrawingCut = drawingCut;
+      sfx.timeSlow(drawingCut);
+    }
     fx.setSlowMo(drawingCut ? 1 : 0);
 
     // Interactive Zenith solar charge (from Peace hand gesture OR holding 5/F/- key).
@@ -559,11 +569,28 @@ async function main(): Promise<void> {
         }
       }
     }
+    const nightFactor = lighting.mood === 'twilight' ? 1 : lighting.mood === 'sunset' ? 0.5 : 0;
+    town.updateAmbience(now, nightFactor, chunks.hasIntact('stone tower'));
     life.update(gdt);
     creatures.update(gdt, player.position, player.horizSpeed());
 
-    // Subtle footstep dust puffs when sprinting across the meadow!
-    if (player.grounded && player.horizSpeed() > 6.2) {
+    // Stream wading splashes OR meadow sprint footstep dust!
+    const inStream = streamInfo(player.position.x, player.position.z).d < STREAM_HALF_WIDTH + 0.3;
+    if (player.grounded && inStream && player.horizSpeed() > 1.2) {
+      splashTimer += gdt;
+      if (splashTimer > (player.horizSpeed() > 5.5 ? 0.14 : 0.28)) {
+        splashTimer = 0;
+        const foot = player.feet().add(new THREE.Vector3(0, 0.14, 0));
+        sfx.splash(player.horizSpeed() > 5.5 ? 0.55 : 0.32, foot);
+        for (let k = 0; k < 6; k++) {
+          fx.smoke.spawn({
+            pos: foot.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.4, 0, (Math.random() - 0.5) * 0.4)),
+            vel: new THREE.Vector3((Math.random() - 0.5) * 2.2, 2.5 + Math.random() * 2.5, (Math.random() - 0.5) * 2.2),
+            life: 0.48, size: 0.22, sizeEnd: 0.5, colour: new THREE.Color(0.86, 0.96, 1), alpha: 0.65, gravity: 11, drag: 1.2,
+          });
+        }
+      }
+    } else if (player.grounded && player.horizSpeed() > 6.2) {
       stepDustTimer += gdt;
       if (stepDustTimer > 0.16) {
         stepDustTimer = 0;
@@ -572,7 +599,7 @@ async function main(): Promise<void> {
       }
     }
 
-    // Gentle storybook chimney smoke & sunlit meadow pollen motes.
+    // Gentle storybook chimney smoke & sunlit meadow pollen / blossom / twilight fireflies.
     chimneyTimer += gdt;
     if (chimneyTimer > 0.28) {
       chimneyTimer = 0;
@@ -592,19 +619,41 @@ async function main(): Promise<void> {
     }
     moteTimer += gdt;
     const isTwilight = lighting.mood === 'twilight';
-    if (moteTimer > (isTwilight ? 0.06 : 0.14)) {
+    if (moteTimer > (isTwilight ? 0.06 : 0.13)) {
       moteTimer = 0;
       const mp = player.position.clone().add(new THREE.Vector3((Math.random() - 0.5) * 32, Math.random() * 5 - 0.5, (Math.random() - 0.5) * 32));
       mp.y = Math.max(mp.y, heightAt(mp.x, mp.z) + 0.45);
+      const isPetal = !isTwilight && Math.random() < 0.32;
       fx.glow.spawn({
         pos: mp,
-        vel: new THREE.Vector3((Math.random() - 0.5) * (isTwilight ? 1.4 : 0.7), 0.25 + Math.random() * 0.45, (Math.random() - 0.5) * (isTwilight ? 1.4 : 0.7)),
+        vel: isPetal
+          ? new THREE.Vector3(1.1 + Math.random() * 0.6, -0.35 - Math.random() * 0.25, -0.4 + Math.random() * 0.5)
+          : new THREE.Vector3((Math.random() - 0.5) * (isTwilight ? 1.4 : 0.7), 0.25 + Math.random() * 0.45, (Math.random() - 0.5) * (isTwilight ? 1.4 : 0.7)),
         life: 2.6 + Math.random() * 1.4,
-        size: isTwilight ? 0.22 : 0.11,
+        size: isTwilight ? 0.22 : isPetal ? 0.14 : 0.11,
         sizeEnd: 0,
-        colour: isTwilight ? fireflyCol : moteCol,
+        colour: isTwilight ? fireflyCol : isPetal ? petalCol : moteCol,
         drag: 0.4,
       });
+    }
+
+    // Live Guardian boss HP bar & reactive crosshair aim feedback!
+    const gs = creatures.guardianStatus();
+    hud.setBoss(playing && gs.awake, gs.hp);
+    if (playing) {
+      camera.getWorldDirection(aimCheckDir);
+      const cAim = creatures.aimQuery(camera.position, aimCheckDir, 52);
+      if (cAim) {
+        hud.setTarget(cAim);
+      } else {
+        ray.origin = { x: camera.position.x, y: camera.position.y, z: camera.position.z };
+        ray.dir = { x: aimCheckDir.x, y: aimCheckDir.y, z: aimCheckDir.z };
+        const hit = physics.world.castRay(ray, 46, true, undefined, undefined, player.collider);
+        const hitBody = hit ? physics.bodyOfCollider(hit.collider.handle) : undefined;
+        hud.setTarget(hitBody && (hitBody.kind === 'prop' || hitBody.kind === 'chunk') ? 'hit' : '');
+      }
+    } else {
+      hud.setTarget('');
     }
 
     field.uTime.value += gdt;

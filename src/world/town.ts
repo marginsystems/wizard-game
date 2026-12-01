@@ -60,6 +60,8 @@ export interface Town {
   /** Spinning windmill rotor (hidden if its tower is destroyed, restored on rebuild). */
   windmillRotor: THREE.Group | null;
   windmillTowerName: string;
+  /** Smoothly lights warm village lanterns & cottage glow in Sunset/Twilight and ripples watchtower banner. */
+  updateAmbience(t: number, nightFactor: number, towerIntact: boolean): void;
 }
 
 interface WallSet { plain: string; alt?: string; window?: string; lit?: string; door?: string; fill: string }
@@ -623,14 +625,10 @@ function stoneTower(kit: Kit, x: number, z: number, extras: THREE.Group): { y: n
     add(new THREE.BoxGeometry(0.42, 1.2, 0.3), x + Math.cos(ang) * radius * 0.97, y + h, z + Math.sin(ang) * radius * 0.97, -ang + Math.PI / 2, dark);
   }
   add(new THREE.BoxGeometry(1.3, 2.3, 0.4), x + Math.cos(1.75) * radius, y + 1.4, z + Math.sin(1.75) * radius, -1.75 + Math.PI / 2, dark);
-  // Pennant.
+  // Pennant pole (the fluttering cloth banner itself is animated live in buildTown).
   const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 3.2, 6), dark);
   pole.position.set(x, y + height + 2.9, z);
   extras.add(pole);
-  const flag = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 0.9), new THREE.MeshLambertMaterial({ color: new THREE.Color().setRGB(0.78, 0.12, 0.1, THREE.SRGBColorSpace), side: THREE.DoubleSide }));
-  flag.position.set(x + 0.75, y + height + 3.95, z);
-  flag.castShadow = true;
-  extras.add(flag);
   return { y, radius };
 }
 
@@ -687,11 +685,49 @@ export function buildTown(kit: Kit, terrain: Terrain, physics: Physics): Town {
   };
   // The stone tower and the well break like the houses: each is one cuttable mesh with a hull collider.
   const tower = new THREE.Group();
-  stoneTower(kit, -20, -24, tower);
+  const towerInfo = stoneTower(kit, -20, -24, tower);
   blueprint('stone tower', new KitCollector(kit), tower, true);
   footprints.push({ cx: -20, cz: -24, hw: 4.2, hd: 4.2 });
   clearGrass(terrain, -20, -24, 3.2, 3.2);
   landmark('Well_Stone', 0, -12, 0, 1, 'breakable');
+
+  // Animated crimson watchtower pennant that flutters in the meadow breeze!
+  const flagGeo = new THREE.PlaneGeometry(1.75, 0.92, 8, 2);
+  flagGeo.translate(0.875, 0, 0);
+  const flagBasePos = new Float32Array((flagGeo.attributes['position'] as THREE.BufferAttribute).array);
+  const flagMat = new THREE.MeshLambertMaterial({ color: new THREE.Color().setRGB(0.84, 0.14, 0.12, THREE.SRGBColorSpace), side: THREE.DoubleSide });
+  const flagMesh = new THREE.Mesh(flagGeo, flagMat);
+  flagMesh.position.set(-20, towerInfo.y + 13 + 3.95, -24);
+  flagMesh.castShadow = true;
+  extras.add(flagMesh);
+
+  // Warm cozy village lantern glows (fade up in Sunset & glow golden in Twilight!).
+  const glowMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(3.6, 2.2, 0.65),
+    transparent: true,
+    opacity: 0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const warmLights: { light: THREE.PointLight; baseInt: number }[] = [];
+  const lanternSpots: [number, number, number, number][] = [
+    [-9, 2.3, -9.5, 22],   // Cottage porch lantern
+    [11, 2.3, -23.5, 22],  // Second cottage porch lantern
+    [0, 2.2, -12, 16],     // Village well lantern glow
+    [-29, 3.4, 7.6, 20],   // Windmill doorway glow
+    [25, 2.4, -4, 18],     // Ancient ruins centerpiece glow
+  ];
+  const haloGeo = new THREE.SphereGeometry(0.32, 10, 8);
+  for (const [lx, ly, lz, baseInt] of lanternSpots) {
+    const wy = heightAt(lx, lz) + ly;
+    const halo = new THREE.Mesh(haloGeo, glowMat);
+    halo.position.set(lx, wy, lz);
+    extras.add(halo);
+    const pt = new THREE.PointLight(0xffb454, 0, 24, 1.5);
+    pt.position.set(lx, wy, lz);
+    extras.add(pt);
+    warmLights.push({ light: pt, baseInt });
+  }
 
   // Iconic Small Magic-inspired landmarks: Ancient Stone Ruins Colonnade, Windmill, Monolith & Stone Bridge.
   buildAncientRuins(kit, 25, -4, -0.42, buildings, footprints, terrain);
@@ -704,7 +740,31 @@ export function buildTown(kit: Kit, terrain: Terrain, physics: Physics): Town {
     return false;
   };
 
+  let curNight = 0;
+  const updateAmbience = (t: number, nightFactor: number, towerIntact: boolean): void => {
+    // Flutter the watchtower pennant smoothly in the wind (hide if tower shattered).
+    flagMesh.visible = towerIntact;
+    if (towerIntact) {
+      const pos = flagGeo.attributes['position'] as THREE.BufferAttribute;
+      for (let i = 0; i < pos.count; i++) {
+        const bx = flagBasePos[i * 3]!;
+        const by = flagBasePos[i * 3 + 1]!;
+        const k = bx / 1.75;
+        const wave = Math.sin(t * 5.6 - bx * 2.8) * 0.16 * k + Math.sin(t * 9.2 - bx * 5.2) * 0.04 * k;
+        pos.setXYZ(i, bx, by + wave * 0.25, wave);
+      }
+      pos.needsUpdate = true;
+    }
+    // Smoothly warm up village lanterns & cozy window pools at Sunset / Twilight!
+    curNight += (nightFactor - curNight) * 0.06;
+    const flicker = 0.94 + Math.sin(t * 7.3) * 0.04 + Math.sin(t * 13.1) * 0.02;
+    glowMat.opacity = Math.max(0, Math.min(0.85, curNight * 0.72 * flicker));
+    for (const wl of warmLights) {
+      wl.light.intensity = curNight > 0.02 ? wl.baseInt * curNight * flicker : 0;
+    }
+  };
+
   group.add(inst.build());
   group.add(extras);
-  return { group, footprints, blocked, buildings, chimneys, windmillRotor, windmillTowerName: 'windmill' };
+  return { group, footprints, blocked, buildings, chimneys, windmillRotor, windmillTowerName: 'windmill', updateAmbience };
 }

@@ -456,6 +456,95 @@ export class Sfx {
     });
   }
 
+  /** Elastic cartoon BOING for bouncing off giant fairy toadstools! */
+  boing(at?: THREE.Vector3): void {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    const dg = this.distanceGain(at, 0.5);
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(145, t);
+    osc.frequency.exponentialRampToValueAtTime(520, t + 0.14);
+    osc.frequency.exponentialRampToValueAtTime(240, t + 0.34);
+    osc.frequency.exponentialRampToValueAtTime(380, t + 0.48);
+    const vib = this.ctx.createOscillator();
+    vib.frequency.value = 18;
+    const vg = this.ctx.createGain();
+    vg.gain.setValueAtTime(42, t);
+    vg.gain.exponentialRampToValueAtTime(2, t + 0.52);
+    vib.connect(vg).connect(osc.frequency);
+    const g = this.ctx.createGain();
+    this.env(g, t, 0.45 * dg, 0.008, 0.52);
+    osc.connect(g).connect(this.sfxBus);
+    osc.start(t); vib.start(t);
+    osc.stop(t + 0.58); vib.stop(t + 0.58);
+    this.play('chime', { rate: 1.32, gain: 0.45 });
+  }
+
+  /** Crisp stream water splash when wading, landing, or blasting into the creek. */
+  splash(strength = 0.7, at?: THREE.Vector3): void {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    const dg = this.distanceGain(at, 0.25);
+    const s = Math.max(0.2, Math.min(1.4, strength));
+    const src = this.noiseSource();
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.value = 1.6;
+    bp.frequency.setValueAtTime(1600, t);
+    bp.frequency.exponentialRampToValueAtTime(520, t + 0.22 * s);
+    const g = this.ctx.createGain();
+    this.env(g, t, 0.32 * s * dg, 0.006, 0.24 * s);
+    src.connect(bp).connect(g).connect(this.sfxBus);
+    src.start(t);
+    src.stop(t + 0.32 * s);
+    // Tiny bubble plop
+    const o = this.ctx.createOscillator();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(320 + Math.random() * 140, t);
+    o.frequency.exponentialRampToValueAtTime(760 + Math.random() * 180, t + 0.08);
+    const og = this.ctx.createGain();
+    this.env(og, t, 0.12 * s * dg, 0.004, 0.09);
+    o.connect(og).connect(this.sfxBus);
+    o.start(t);
+    o.stop(t + 0.11);
+  }
+
+  /** Crystalline chain-reaction nova when shattering a volatile Arcane Crystal. */
+  crystalNova(at?: THREE.Vector3): void {
+    this.play('fireballExplode', { at, minDistanceGain: 0.5, gain: 0.95, rate: 1.24 });
+    this.play('chime', { rate: 1.45, gain: 0.95 });
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    const dg = this.distanceGain(at, 0.45);
+    [740, 1108.7, 1480, 2217.5].forEach((freq, i) => {
+      const o = this.ctx!.createOscillator();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(freq, t + i * 0.025);
+      o.frequency.exponentialRampToValueAtTime(freq * 1.08, t + 0.55);
+      const g = this.ctx!.createGain();
+      this.env(g, t + i * 0.025, 0.16 * dg, 0.004, 0.52);
+      o.connect(g).connect(this.sfxBus);
+      o.start(t + i * 0.025);
+      o.stop(t + 0.65);
+    });
+  }
+
+  /** Subtle arcane time-warp hush on entering or exiting Cleave precision slow-mo. */
+  timeSlow(enter: boolean): void {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    const o = this.ctx.createOscillator();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(enter ? 440 : 190, t);
+    o.frequency.exponentialRampToValueAtTime(enter ? 165 : 520, t + 0.16);
+    const g = this.ctx.createGain();
+    this.env(g, t, enter ? 0.14 : 0.1, 0.01, 0.17);
+    o.connect(g).connect(this.sfxBus);
+    o.start(t);
+    o.stop(t + 0.22);
+  }
+
   // ---- Destruction sounds ---------------------------------------------------
 
   /**

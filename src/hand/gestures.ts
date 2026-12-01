@@ -173,6 +173,7 @@ export class GestureRecognizer {
   private pinch = new PinchDetector();
   private history: Sample[] = [];
   private cooldownUntil = 0;
+  private settleUntil = 0;
   private lastT = -1;
   private zenithGrace = 0;
   /** Image aspect (width / height) so x and y distances compare fairly. */
@@ -187,6 +188,7 @@ export class GestureRecognizer {
     this.state.readySpell = null;
     this.state.zenithCharge = 0;
     this.zenithGrace = 0;
+    this.settleUntil = 0;
     this.lastT = -1;
     this.pinch.reset();
   }
@@ -242,6 +244,7 @@ export class GestureRecognizer {
     if (st.draw) {
       const { from, to } = st.draw;
       st.draw = null;
+      this.settleUntil = f.t + 110;
       const lx = (to.x - from.x) * this.aspect, ly = to.y - from.y;
       const len = Math.hypot(lx, ly);
       st.readySpell = spellForPose(st.heldPose, false);
@@ -265,6 +268,7 @@ export class GestureRecognizer {
         this.zenithGrace = 0;
         st.armed = false;
         this.cooldownUntil = f.t + 1200;
+        this.settleUntil = f.t + 150;
         return { spell: 'zenith', dir: { x: 0, y: 1 }, power, at: { x: px, y: py } };
       }
       return null;
@@ -277,6 +281,7 @@ export class GestureRecognizer {
       const charge = st.zenithCharge;
       st.zenithCharge = 0;
       this.zenithGrace = 0;
+      this.settleUntil = f.t + 120;
       if (charge >= ZENITH_MIN_RELEASE && f.t > this.cooldownUntil) {
         st.armed = false;
         this.cooldownUntil = f.t + 1000;
@@ -285,7 +290,7 @@ export class GestureRecognizer {
     }
 
     st.readySpell = spellForPose(st.heldPose, false);
-    if (!st.armed) return null;
+    if (!st.armed || f.t < this.settleUntil) return null;
     // Thumb and index close together: a pinch is starting or ending, and only
     // the drawn cut may fire from it (never Fireball or Meteor by accident).
     if (pinchRatio(f.world) < PINCH_OFF) return null;
