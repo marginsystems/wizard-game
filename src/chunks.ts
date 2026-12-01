@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { RAPIER, type Body, type Physics } from './physics.ts';
-import { type Part, boundsOf, freshCutMaterial, hullPoints, isCard, meshOfParts, partsOf, restingCutMaterial, shardMaterial, shatterParts, splitParts, vertexCount } from './slice.ts';
+import { type Part, boundsOf, freshCutMaterial, hullPoints, isCard, meshOfParts, partsByMaterial, partsOf, restingCutMaterial, shardMaterial, shatterParts, splitParts, vertexCount } from './slice.ts';
 import type { Effects } from './fx/effects.ts';
 import type { Sfx } from './audio.ts';
 import { heightAt } from './world/terrain.ts';
@@ -16,6 +16,10 @@ export type Stuff = 'wood' | 'stone' | 'straw' | 'metal';
 
 const DENSITY: Record<Stuff, number> = { wood: 0.45, stone: 0.9, straw: 0.25, metal: 2 };
 const MAX_DYNAMIC = 220;
+/** Loose pieces smaller than this (bounds diagonal, m) count as small debris. */
+const DEBRIS_EXTENT = 1.2;
+/** A loose piece slower than these (m/s, rad/s) for SETTLE_SECONDS is put to sleep. */
+const SETTLE_SPEED = 0.25, SETTLE_SPIN = 0.6, SETTLE_SECONDS = 0.5;
 
 export interface Chunk {
   id: number;
@@ -39,6 +43,8 @@ export interface Chunk {
   gen: number;
   owner: 'building' | 'prop';
   lastSpeed: number;
+  /** Seconds this loose piece has been nearly still (it is put to sleep after SETTLE_SECONDS). */
+  still: number;
   alive: boolean;
   slipUntil: number;
   /** Brief hover-suspension after a Cleave cut before sliding & tumbling down. */
@@ -69,6 +75,11 @@ export interface SpawnOptions {
   slip?: number;
   /** Seconds to hover dramatically before applying vel/gravity. */
   hang?: number;
+  /**
+   * The parts were made for this chunk (fresh from a split of a chunk being retired), so take
+   * them as they are instead of copying every vertex of them again.
+   */
+  owned?: boolean;
 }
 
 const up = new THREE.Vector3(0, 1, 0);
@@ -116,21 +127,44 @@ export class Chunks {
     }
   }
 
-  /** Compile the cut and debris materials up front so the first break does not stall a frame. */
-  prewarm(renderer: THREE.WebGLRenderer, camera: THREE.Camera, materials: THREE.Material[]): void {
-    const scene = new THREE.Scene();
+  /**
+   * Compile every material a piece can be drawn with (the double-sided shard version of each
+   * building, tree and prop material, plus the cut caps) up front, in the real scene so the
+   * programs match its lights, fog and shadows. Otherwise the first break of each material
+   * compiles a shader mid-fight, which stalls a frame for hundreds of milliseconds.
+   * Call once the scene is complete; `render` draws one frame (main and shadow passes).
+   * `asIs` are other on-the-fly materials (blast effects) to warm as they are.
+   */
+  prewarm(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, materials: Iterable<THREE.Material>, render: () => void, asIs: THREE.Material[] = []): void {
+    const mats = new Set<THREE.Material>([freshCutMaterial(), restingCutMaterial(), ...asIs]);
+    for (const m of materials) mats.add(shardMaterial(m));
+    for (const b of this.blueprints) for (const p of b.parts) mats.add(shardMaterial(p.material));
     const geo = new THREE.BoxGeometry(0.01, 0.01, 0.01);
-    for (const m of [freshCutMaterial(), restingCutMaterial(), ...materials.map(shardMaterial)]) scene.add(new THREE.Mesh(geo, m));
-    scene.add(new THREE.AmbientLight());
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(geo.getAttribute('position').count * 3).fill(1), 3));
+    const warm = new THREE.Group();
+    camera.updateMatrixWorld();
+    warm.position.copy(camera.getWorldPosition(new THREE.Vector3())).addScaledVector(camera.getWorldDirection(new THREE.Vector3()), 1);
+    for (const m of mats) for (const castShadow of [true, false]) {
+      const mesh = new THREE.Mesh(geo, m);
+      mesh.castShadow = castShadow;
+      mesh.receiveShadow = true;
+      mesh.frustumCulled = false;
+      warm.add(mesh);
+    }
+    scene.add(warm);
     renderer.compile(scene, camera);
+    render();
+    scene.remove(warm);
     geo.dispose();
+    // The materials are deliberately never disposed: disposing the last user of a program deletes
+    // it, and the next ring or break would compile it all over again.
   }
 
   // ---- Spawning ----
 
-  /** Make a chunk from parts placed in the world by `frame` (the parts are copied). */
+  /** Make a chunk from parts placed in the world by `frame` (the parts are copied unless `owned`). */
   spawn(parts: Part[], frame: THREE.Matrix4, o: SpawnOptions): Chunk {
-    const own = parts.map((p) => ({ geometry: p.geometry.clone(), material: p.material }));
+    const own = partsByMaterial(parts, !o.owned);
     const box = boundsOf(own);
     const c = box.getCenter(new THREE.Vector3());
     for (const p of own) p.geometry.translate(-c.x, -c.y, -c.z);
@@ -140,20 +174,30 @@ export class Chunks {
     const pos = new THREE.Vector3(), rot = new THREE.Quaternion(), scl = new THREE.Vector3();
     frame.decompose(pos, rot, scl);
     const world = c.clone().applyMatrix4(frame);
-    const object = meshOfParts(own);
+    // Small debris does not cast shadows: hundreds of extra shadow-map draws for specks nobody sees.
+    const object = meshOfParts(own, o.fixed || extent >= DEBRIS_EXTENT * 0.75);
     object.position.copy(world);
     object.quaternion.copy(rot);
     this.group.add(object);
 
-    const desc = o.fixed ? RAPIER.RigidBodyDesc.fixed() : RAPIER.RigidBodyDesc.dynamic().setLinearDamping(0.04).setAngularDamping(0.45).setCcdEnabled(extent < 1.5);
+    // Small debris spins down sooner, so it settles (and sleeps) instead of rolling for seconds.
+    const desc = o.fixed ? RAPIER.RigidBodyDesc.fixed()
+      : RAPIER.RigidBodyDesc.dynamic().setLinearDamping(0.04).setAngularDamping(extent < DEBRIS_EXTENT ? 0.8 : 0.45).setCcdEnabled(extent < 1.5);
     desc.setTranslation(world.x, world.y, world.z).setRotation(rot);
     const rb = this.physics.world.createRigidBody(desc);
-    const pts = hullPoints(own, 48);
-    const hull = pts.length >= 12 ? RAPIER.ColliderDesc.convexHull(pts) : null;
+    // Contact cost grows with hull faces: small pieces get coarse hulls nobody can tell apart.
+    const pts = hullPoints(own, o.fixed || extent > 3 ? 48 : extent > DEBRIS_EXTENT ? 24 : 12);
     const size = box.getSize(new THREE.Vector3());
-    const col = (hull ?? RAPIER.ColliderDesc.cuboid(Math.max(0.05, size.x / 2), Math.max(0.05, size.y / 2), Math.max(0.05, size.z / 2)))
-      .setDensity(DENSITY[o.stuff]).setFriction(o.slip ? 0.15 : 0.9).setRestitution(0.03);
-    this.physics.world.createCollider(col, rb);
+    const material = (d: RAPIER.ColliderDesc): RAPIER.ColliderDesc => d.setDensity(DENSITY[o.stuff]).setFriction(o.slip ? 0.15 : 0.9).setRestitution(0.03);
+    const boxCollider = (): RAPIER.ColliderDesc => material(RAPIER.ColliderDesc.cuboid(Math.max(0.05, size.x / 2), Math.max(0.05, size.y / 2), Math.max(0.05, size.z / 2)));
+    try {
+      const hull = pts.length >= 12 ? RAPIER.ColliderDesc.convexHull(pts) : null;
+      this.physics.world.createCollider(hull ? material(hull) : boxCollider(), rb);
+    } catch {
+      // Rapier cannot always build a hull from a sliver's points, and rejects it only here. That
+      // used to throw out of the frame loop and freeze the game; a box is a fine stand-in.
+      this.physics.world.createCollider(boxCollider(), rb);
+    }
     if (!o.fixed) {
       if (o.hang && o.hang > 0) {
         // Dramatic Cleave suspension: tiny lift off the cut seam, zero gravity until hangUntil!
@@ -169,7 +213,7 @@ export class Chunks {
     const life = o.fixed ? Infinity : o.life ?? (extent > 4 ? 12 + Math.random() * 4 : extent > 1.5 ? 7 + Math.random() * 3 : 3.5 + Math.random() * 2.5);
     const chunk: Chunk = {
       id: nextId++, name: o.name, parts: own, object, body, fixed: !!o.fixed, stuff: o.stuff, colour: o.colour, radius, extent,
-      born: this.time, dieAt: this.time + life, fading: -1, gen: o.gen ?? 0, owner: o.owner, lastSpeed: o.vel?.length() ?? 0, alive: true,
+      born: this.time, dieAt: this.time + life, fading: -1, gen: o.gen ?? 0, owner: o.owner, lastSpeed: o.vel?.length() ?? 0, still: 0, alive: true,
       slipUntil: o.slip ? this.time + o.slip : 0,
       hangUntil: !o.fixed && o.hang ? this.time + o.hang : 0,
       hangVel: !o.fixed && o.hang ? o.vel?.clone() : undefined,
@@ -320,6 +364,7 @@ export class Chunks {
         fixed, stuff: c.stuff, colour: c.colour, owner: c.owner, gen: c.gen + 1, vel, angvel,
         slip: c.fixed && !fixed ? 1.15 : 0,
         hang: shouldHang ? 0.18 : 0,
+        owned: true,
       }));
     }
     // Sparks and dust along the ENTIRE cut seam (not just a single center point).
@@ -360,7 +405,7 @@ export class Chunks {
       this.retire(ch);
       const tilt = new THREE.Vector3((Math.random() - 0.5) * 1.6, (Math.random() - 0.5) * 0.8, (Math.random() - 0.5) * 1.6);
       const vel = impulse.clone().multiplyScalar(0.25).add(new THREE.Vector3((Math.random() - 0.5) * 1.4, -0.4, (Math.random() - 0.5) * 1.4));
-      this.spawn(parts, frame, { fixed: false, stuff, colour, owner, gen: gen + 1, vel, angvel: tilt, hang: 0.22 });
+      this.spawn(parts, frame, { fixed: false, stuff, colour, owner, gen: gen + 1, vel, angvel: tilt, hang: 0.22, owned: true });
       this.fx.dust(p, 2.2, 8, this.dustColour(ch));
     }
   }
@@ -395,7 +440,7 @@ export class Chunks {
     // Heavy pieces tumble, they do not pinwheel.
     const spin = 1.2 + burst * 0.18;
     const angvel = new THREE.Vector3((Math.random() - 0.5) * spin, (Math.random() - 0.5) * spin, (Math.random() - 0.5) * spin);
-    return this.spawn(parts, frame, { stuff: c.stuff, colour: c.colour, owner: c.owner, gen: c.gen + 1, vel, angvel });
+    return this.spawn(parts, frame, { stuff: c.stuff, colour: c.colour, owner: c.owner, gen: c.gen + 1, vel, angvel, owned: true });
   }
 
   /**
@@ -433,7 +478,7 @@ export class Chunks {
     for (const parts of rest) {
       const fixed = c.fixed && this.grounded(parts, frame);
       const vel = fixed ? undefined : this.pointVelocity(sn, boundsOf(parts).getCenter(new THREE.Vector3()).applyMatrix4(frame)).addScaledVector(dv, 0.15);
-      out.push(this.spawn(parts, frame, { fixed, stuff: c.stuff, colour: c.colour, owner: c.owner, gen: c.gen + 1, vel }));
+      out.push(this.spawn(parts, frame, { fixed, stuff: c.stuff, colour: c.colour, owner: c.owner, gen: c.gen + 1, vel, owned: true }));
     }
     for (const parts of shatterParts(inside, count, undefined, glow)) out.push(this.spawnFlying(c, sn, parts, frame, at, dv, burst));
     this.fx.chips(at, c.colour, 40, 8 + burst * 0.4);
@@ -559,6 +604,15 @@ export class Chunks {
         }
       }
       c.lastSpeed = speed;
+      // Rapier waits two seconds before it lets a slow body sleep, and pieces rocking on a slope
+      // can stay awake for their whole life. Settle them sooner: a sleeping body costs nothing.
+      if (speed < SETTLE_SPEED && !c.hangUntil && !rb.isSleeping()) {
+        const w = rb.angvel();
+        if (Math.hypot(w.x, w.y, w.z) < SETTLE_SPIN) {
+          c.still += dt;
+          if (c.still > SETTLE_SECONDS) { rb.sleep(); c.still = 0; }
+        } else c.still = 0;
+      } else c.still = 0;
     }
   }
 }

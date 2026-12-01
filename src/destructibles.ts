@@ -39,6 +39,8 @@ export interface Prop {
   slot: number;
   /** Drawn by the batch (resting, asleep) rather than by its own meshes. */
   batched: boolean;
+  /** Waiting in the break queue to shatter (see Destructibles.shatter). */
+  breakPending: boolean;
 }
 
 /** One instanced mesh per sub-mesh of a template; resting props draw through these. */
@@ -61,6 +63,14 @@ const RESPAWN_SECONDS = 11;
 const HIDDEN = new THREE.Matrix4().makeScale(0, 0, 0);
 const _m = new THREE.Matrix4();
 const DISTURBED_RESPAWN_SECONDS = 24;
+/**
+ * Milliseconds per frame spent shattering props. A crate is ~9k vertices and takes a few ms to
+ * break; a meteor landing on a crate pyramid used to break them all in one 60+ ms frame. Past
+ * the budget the rest wait a frame or two in a queue (the first break of a frame always runs).
+ */
+const BREAK_BUDGET_MS = 6;
+
+interface PendingBreak { p: Prop; dv: THREE.Vector3; burst: number; count: number }
 
 export class Destructibles {
   props: Prop[] = [];
@@ -77,6 +87,9 @@ export class Destructibles {
    */
   private batches = new Map<string, Batch[]>();
   private batchedProps = 0;
+  private breakQueue: PendingBreak[] = [];
+  /** Milliseconds of prop shattering done this frame. */
+  private breakSpent = 0;
 
   constructor(private kit: Kit, private physics: Physics, private fx: Effects, private sfx: Sfx, private chunks: Chunks) {
     this.group.name = 'destructibles';
@@ -128,7 +141,7 @@ export class Destructibles {
       }
     }
     const home = new THREE.Vector3(x, y ?? groundY - template.box.min.y - 0.01, z);
-    const prop: Prop = { template, home, homeRot: rotY, object, body: null, alive: true, resting: true, respawnAt: 0, lastHit: -1e9, pop: new Spring(1, 210, 14), slot: -1, batched: false };
+    const prop: Prop = { template, home, homeRot: rotY, object, body: null, alive: true, resting: true, respawnAt: 0, lastHit: -1e9, pop: new Spring(1, 210, 14), slot: -1, batched: false, breakPending: false };
     this.group.add(object);
     this.spawnBody(prop, true);
     this.props.push(prop);
@@ -229,6 +242,8 @@ export class Destructibles {
   push(b: Body, dv: THREE.Vector3, spin = 1): void {
     if (b.kind === 'prop') {
       const p = b.ref as Prop;
+      // Already hit hard enough to break; it shatters within a frame or two, so do not fling it first.
+      if (p.breakPending) return;
       if (p.resting) this.wake(p, true);
       if (!p.body) return;
       b = p.body;
@@ -242,8 +257,30 @@ export class Destructibles {
     b.body.setAngvel({ x: b.body.angvel().x + (Math.random() - 0.5) * s, y: b.body.angvel().y + (Math.random() - 0.5) * s, z: b.body.angvel().z + (Math.random() - 0.5) * s }, true);
   }
 
-  /** Break a prop into shards that fly with dv plus an outward burst. */
+  /** Break a prop into shards that fly with dv plus an outward burst (now, or within a few frames). */
   shatter(p: Prop, dv: THREE.Vector3, burst: number, count = 7): void {
+    if (!p.alive || !p.body || p.breakPending) return;
+    if (this.breakSpent >= BREAK_BUDGET_MS) {
+      p.breakPending = true;
+      this.breakQueue.push({ p, dv: dv.clone(), burst, count });
+      return;
+    }
+    const t = performance.now();
+    this.shatterNow(p, dv, burst, count);
+    this.breakSpent += performance.now() - t;
+  }
+
+  /** Run queued breaks until this frame's budget is spent. */
+  private drainBreaks(): void {
+    this.breakSpent = 0;
+    while (this.breakQueue.length && this.breakSpent < BREAK_BUDGET_MS) {
+      const b = this.breakQueue.shift()!;
+      b.p.breakPending = false;
+      this.shatter(b.p, b.dv, b.burst, b.count);
+    }
+  }
+
+  private shatterNow(p: Prop, dv: THREE.Vector3, burst: number, count: number): void {
     if (!p.alive || !p.body) return;
     const lin = p.resting ? { x: 0, y: 0, z: 0 } : p.body.body.linvel();
     const base = new THREE.Vector3(lin.x, lin.y, lin.z).add(dv);
@@ -384,6 +421,8 @@ export class Destructibles {
 
   /** Put everything back where it started. */
   resetAll(): void {
+    for (const b of this.breakQueue) b.p.breakPending = false;
+    this.breakQueue.length = 0;
     for (const p of this.props) {
       if (p.alive && p.resting) continue;
       if (p.alive && p.body && p.body.body.isSleeping() && p.body.object.position.distanceToSquared(p.home) < 0.01) continue;
@@ -395,6 +434,7 @@ export class Destructibles {
 
   update(dt: number): void {
     this.time += dt;
+    this.drainBreaks();
     for (let i = this.shards.length - 1; i >= 0; i--) {
       const s = this.shards[i]!;
       if (this.time > s.dieAt) {

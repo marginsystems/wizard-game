@@ -41,6 +41,8 @@ interface Active { update(dt: number): boolean }
 
 const tmp = new THREE.Vector3();
 const tmp2 = new THREE.Vector3();
+/** Milliseconds one blast may spend shattering loose rubble (see breakChunks). */
+const RUBBLE_BREAK_BUDGET_MS = 6;
 
 export const SPELL_INFO: Record<SpellKind, { name: string; colour: string; cooldown: number }> = {
   cleave: { name: 'Cleave', colour: '#8fd8ff', cooldown: 0.28 },
@@ -455,6 +457,10 @@ export class Spells {
   /** Blow chunks apart around a point: big ones get a hole carved out, small ones shatter. */
   private breakChunks(at: THREE.Vector3, radius: number, hole: THREE.Vector3, burst: number, maxCarves: number): void {
     let carves = 0;
+    // Nearest first, so the pieces that matter break; once the blast has spent its time budget on
+    // breaking, the rest of the rubble is thrown instead of shattered (dozens of shatters of
+    // earlier rubble used to stack up in the one frame a meteor landed).
+    const start = performance.now();
     const list = this.chunks.near(at, radius).sort((a, b) => this.chunks.centre(a).distanceTo(at) - this.chunks.centre(b).distanceTo(at));
     for (const ch of list) {
       if (!ch.alive) continue;
@@ -470,7 +476,7 @@ export class Spells {
         if (carves >= maxCarves) continue;
         carves++;
         this.chunks.carve(ch, at, hole, Math.random() * Math.PI, dv.multiplyScalar(0.4), burst, Math.round(5 + hole.length() * 0.8));
-      } else if (ch.extent > 0.6 && fall > 0.35 && Math.random() < 0.7) {
+      } else if (ch.extent > 0.6 && fall > 0.35 && Math.random() < 0.7 && performance.now() - start < RUBBLE_BREAK_BUDGET_MS) {
         this.chunks.shatter(ch, at, 3, dv, burst * 0.4);
       } else {
         this.chunks.push(ch as Chunk, dv, 2);
