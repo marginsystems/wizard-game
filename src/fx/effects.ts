@@ -348,13 +348,17 @@ export class Effects {
     this.glow.update(dt);
     this.smoke.update(dt);
 
-    // Dynamic GPU temporal frame-blending / motion blur: silky smooth during slow-mo, Cleave slices & warps!
+    // Dynamic GPU temporal frame-blending / motion blur: enabled ONLY during slow-mo, Cleave bullet-time,
+    // heavy impacts, or dimensional warps (skips an entire full-screen pass during normal exploration for max FPS!).
     const wantBlur = Math.min(
-      0.64,
-      0.10 + this.slowMo * 0.34 + (this.bulletTimer > 0 ? 0.40 : 0) + this.zoom * 0.28 + this.warp * 0.48,
+      0.62,
+      this.slowMo * 0.38 + (this.bulletTimer > 0 ? 0.44 : 0) + this.zoom * 0.30 + this.warp * 0.52,
     );
     this.motionBlur += (wantBlur - this.motionBlur) * (1 - Math.exp(-realDt * 12));
-    (this.post.afterimage.uniforms['damp'] as THREE.IUniform<number>).value = this.motionBlur;
+    this.post.afterimage.enabled = this.motionBlur > 0.08;
+    if (this.post.afterimage.enabled) {
+      (this.post.afterimage.uniforms['damp'] as THREE.IUniform<number>).value = Math.min(0.68, 0.14 + this.motionBlur);
+    }
 
     // Silky iOS-27 spring camera recoil (fluid elastic settle, gently clamped — never nauseating!)
     const ox = Math.max(-0.075, Math.min(0.075, this.sx.update(realDt)));

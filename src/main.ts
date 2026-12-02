@@ -49,8 +49,10 @@ async function main(): Promise<void> {
   renderer.setSize(innerWidth, innerHeight);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
+  renderer.shadowMap.autoUpdate = false;
+  renderer.shadowMap.needsUpdate = true;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.06;
+  renderer.toneMappingExposure = 1.02;
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.05, 1500);
@@ -163,7 +165,7 @@ async function main(): Promise<void> {
       windmillShattered = false;
     }
   };
-  const warpToNextPlanet = (swallowed = 4): void => {
+  const warpToNextPlanet = (swallowed = 4, fromStargate = false): void => {
     if (warping) return;
     warping = true;
     const next = PLANET_ORDER[(PLANET_ORDER.indexOf(lighting.planet) + 1) % PLANET_ORDER.length]!;
@@ -173,6 +175,13 @@ async function main(): Promise<void> {
     fx.fogBurst(0.02, 0x48208a, 0.72);
     setTimeout(() => {
       applyPlanet(next, true);
+      if (fromStargate) {
+        // Emerge cleanly in the open clearing facing the transformed valley (unobstructed panoramic reveal!).
+        const ex = 15, ez = 6;
+        player.position.set(ex, heightAt(ex, ez) + 2.2, ez);
+        player.yaw = 0.52;
+        player.pitch = 0.04;
+      }
       const fwd = camera.getWorldDirection(new THREE.Vector3()).setY(0).normalize();
       spells.spawnExitPortal(player.position, fwd, swallowed);
       player.launch(fwd.clone().multiplyScalar(6.5).add(new THREE.Vector3(0, 7.5, 0)), 2.8);
@@ -370,7 +379,7 @@ async function main(): Promise<void> {
     setMood: (m: SkyMood) => { lighting.setMood(m); syncMoodPills(m); },
     setPlanet: (p: PlanetId) => applyPlanet(p, true),
     warp: () => warpToNextPlanet(5),
-    player, camera, props, chunks, spells, ground, gestures, renderer, scene, post, fx, creatures, lighting,
+    player, camera, props, chunks, spells, ground, gestures, renderer, scene, post, fx, creatures, lighting, monuments,
     slash: (x: number, y: number, dx: number, dy: number) => cast('cleave', { x: dx, y: dy }, 0.6, { x, y }),
     look: (yaw: number, pitch: number) => { player.yaw = yaw; player.pitch = pitch; },
     steer,
@@ -405,6 +414,8 @@ async function main(): Promise<void> {
   let moteTimer = 0;
   let stepDustTimer = 0;
   let splashTimer = 0;
+  let portalCooldown = 0;
+  let frameCount = 0;
   const aimCheckDir = new THREE.Vector3();
   const sunWorldTmp = new THREE.Vector3();
   const petalCol = new THREE.Color(1.6, 1.15, 1.35);
@@ -643,8 +654,17 @@ async function main(): Promise<void> {
     const nightFactor = lighting.planet === 'aether' || lighting.mood === 'twilight' ? 1 : lighting.planet === 'mars' || lighting.mood === 'sunset' ? 0.55 : 0;
     town.updateAmbience(now, nightFactor, chunks.hasIntact('stone tower'));
     life.update(gdt);
+    const portalDist = Math.hypot(player.position.x - monuments.portalPos.x, player.position.z - monuments.portalPos.z);
+    if (portalCooldown > 0) portalCooldown = Math.max(0, portalCooldown - dt);
+    monuments.setPortalProximity(portalCooldown > 0 ? 0 : Math.max(0, 1 - portalDist / 16));
     monuments.update(now, gdt);
-    if (playing) spells.checkHoleWalkIn(player.position);
+    if (playing) {
+      spells.checkHoleWalkIn(player.position);
+      if (portalCooldown <= 0 && portalDist < 3.8 && !warping) {
+        portalCooldown = 4.5;
+        warpToNextPlanet(6, true);
+      }
+    }
     creatures.update(gdt, player.position, player.horizSpeed(), spells.blackHolePos());
 
     // Stream wading splashes (with glistening camera lens droplets!) OR meadow sprint footstep dust!
@@ -788,9 +808,11 @@ async function main(): Promise<void> {
           ? 'Cleave · Drag Wide & Release'
           : spells.blackHolePos()
             ? 'Black Hole Open · Force Push (🖐 / E) or Walk In to Warp!'
-            : handMode && handFrame && st.readySpell
-              ? CUE_LABEL[st.readySpell]
-              : null;
+            : portalDist < 19 && portalCooldown <= 0
+              ? 'Ancient Dimensional Stargate · Step Inside to Shift Worlds!'
+              : handMode && handFrame && st.readySpell
+                ? CUE_LABEL[st.readySpell]
+                : null;
     const ringCharge = zenithCharge > 0.02 ? zenithCharge : st.blackHoleCharge > 0.04 ? st.blackHoleCharge : drawingCut ? 1 : (handMode && handFrame ? st.primeProgress : 0);
     hud.setPoseFeedback(readySpell, ringCharge, cue);
     overlay.otherHand = tracker.otherHandVisible;
@@ -799,6 +821,8 @@ async function main(): Promise<void> {
 
     fx.glow.setViewportHeight(renderer.domElement.height);
     fx.smoke.setViewportHeight(renderer.domElement.height);
+    // Amortize shadow map renders to every 2nd frame: halves shadow GPU cost with zero visible lag!
+    if ((frameCount++ & 1) === 0) renderer.shadowMap.needsUpdate = true;
     post.composer.render(dt);
     input.endFrame();
     requestAnimationFrame(frame);

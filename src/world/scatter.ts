@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { type NatureKit, NatureInstancer, natureBox, natureParts } from './nature.ts';
 import { dressVerges } from './wildflowers.ts';
-import { clearGrass, heightAt, pathDistance, STREAM_HALF_WIDTH, streamInfo, type Terrain } from './terrain.ts';
+import { clearGrass, heightAt, PATHS, pathDistance, STREAM_HALF_WIDTH, streamInfo, type Terrain } from './terrain.ts';
 import type { Town } from './town.ts';
 import type { Physics } from '../physics.ts';
 import { mulberry32, smoothstep, valueNoise } from '../util.ts';
@@ -18,16 +18,20 @@ const lin = (r: number, g: number, b: number): THREE.Color => new THREE.Color().
 /** The models scatter.ts uses, with their foliage styling. */
 export const NATURE_MODELS = {
   CommonTree_1: { sway: 0.012 }, CommonTree_2: { sway: 0.012 }, CommonTree_3: { sway: 0.012 }, CommonTree_4: { sway: 0.012 }, CommonTree_5: { sway: 0.012 },
+  TwistedTree_1: { sway: 0.010 }, TwistedTree_2: { sway: 0.010 }, TwistedTree_3: { sway: 0.010 }, TwistedTree_4: { sway: 0.010 }, TwistedTree_5: { sway: 0.010 },
   Pine_1: { sway: 0.006, round: 0.5 }, Pine_2: { sway: 0.006, round: 0.5 }, Pine_3: { sway: 0.006, round: 0.5 }, Pine_4: { sway: 0.006, round: 0.5 }, Pine_5: { sway: 0.006, round: 0.5 },
   Bush_Common: { sway: 0.02 }, Bush_Common_Flowers: { sway: 0.02 },
   Flower_3_Group: { sway: 0.05, round: 0 }, Flower_4_Group: { sway: 0.05, round: 0 },
+  Clover_1: { sway: 0.04, round: 0 }, Clover_2: { sway: 0.04, round: 0 },
   Fern_1: { sway: 0.04, round: 0.3 }, Plant_1_Big: { sway: 0.03, round: 0.3 }, Plant_7_Big: { sway: 0.03, round: 0.3 },
   Rock_Medium_1: {}, Rock_Medium_2: {}, Rock_Medium_3: {},
+  RockPath_Round_Wide: {}, RockPath_Round_Small_1: {}, RockPath_Round_Small_2: {},
   Pebble_Round_1: {}, Pebble_Round_2: {}, Pebble_Round_3: {}, Pebble_Round_4: {}, Pebble_Round_5: {},
   Mushroom_Common: {},
 } as const;
 
 const BROADLEAF = ['CommonTree_1', 'CommonTree_2', 'CommonTree_3', 'CommonTree_4', 'CommonTree_5'];
+const TWISTED = ['TwistedTree_1', 'TwistedTree_2', 'TwistedTree_3', 'TwistedTree_4', 'TwistedTree_5'];
 const PINES = ['Pine_1', 'Pine_2', 'Pine_3', 'Pine_4', 'Pine_5'];
 const ROCKS = ['Rock_Medium_1', 'Rock_Medium_2', 'Rock_Medium_3'];
 const PEBBLES = ['Pebble_Round_1', 'Pebble_Round_2', 'Pebble_Round_3', 'Pebble_Round_4', 'Pebble_Round_5'];
@@ -87,12 +91,20 @@ export function scatterNature(kit: NatureKit, terrain: Terrain, physics: Physics
     if (collide) town.footprints.push({ cx: x, cz: z, hw: 0.9 * s, hd: 0.9 * s });
   };
 
-  // Hero trees: big round broadleaves that frame the view from the spawn rise.
+  // Hero trees: big round broadleaves + ancient gnarled TwistedTrees framing landmarks!
   const HERO: [number, number, number][] = [
     [-19, 27, 2.5], [16, 13, 2.2], [-29, -14, 2.1], [1, -33, 2.4], [-39, 10, 2.3], [39, -6, 2.2],
     [26, 42, 2.3], [-38, 42, 2.5], [-8, -38, 2.1], [19, -42, 2.2], [-52, -14, 2.3], [44, 14, 2.1],
   ];
   HERO.forEach(([x, z, s], i) => tree(BROADLEAF[i % BROADLEAF.length]!, x, z, s, true));
+
+  // Ancient gnarled fantasy TwistedTrees framing the Stargate ruins, monolith & hilltops!
+  const TWISTED_SPOTS: [number, number, number][] = [
+    [34, -14, 2.05], [14, -15, 1.85], [-21, 16, 2.0], [-36, -4, 2.15], [30, 18, 1.95], [-6, -30, 1.9],
+  ];
+  TWISTED_SPOTS.forEach(([x, z, s], i) => {
+    if (!town.blocked(x, z, 1.2)) tree(TWISTED[i % TWISTED.length]!, x, z, s, true);
+  });
 
   // Meadow trees and the forest band (lean outer forest count for locked 60 FPS!).
   for (let tries = 0; tries < 14000 && trees.length < 245; tries++) {
@@ -202,6 +214,27 @@ export function scatterNature(kit: NatureKit, terrain: Terrain, physics: Physics
       town.footprints.push({ cx: x, cz: z, hw: size.x * 0.5, hd: size.z * 0.5 });
       clearGrass(terrain, x, z, size.x * 0.3, size.z * 0.3, ry);
     }
+  }
+
+  // Cobblestone stepping slabs along the village dirt road & path toward the Ancient Stargate!
+  const stepStones = ['RockPath_Round_Wide', 'RockPath_Round_Small_1', 'RockPath_Round_Small_2'] as const;
+  for (let pi = 0; pi < 2; pi++) {
+    const path = PATHS[pi]!;
+    for (let i = 2; i < path.length - 1; i += 2) {
+      const [px, pz] = path[i]!;
+      const [nx, nz] = path[Math.min(path.length - 1, i + 1)]!;
+      if (streamInfo(px, pz).d < STREAM_HALF_WIDTH + 1.5 || town.blocked(px, pz, 0.2)) continue;
+      const yaw = Math.atan2(nx - px, nz - pz) + (rand() - 0.5) * 0.45;
+      const kind = stepStones[i % stepStones.length]!;
+      inst.place(kind, px + (rand() - 0.5) * 0.45, heightAt(px, pz) + 0.01, pz + (rand() - 0.5) * 0.45, yaw, 0.65 + rand() * 0.25, undefined, false);
+    }
+  }
+
+  // Lush clover patches nestled around path edges, trees & ruins!
+  for (let i = 0; i < 140; i++) {
+    const x = (rand() - 0.5) * 110, z = (rand() - 0.5) * 110 + 4;
+    if (pathDistance(x, z) < 1.2 || streamInfo(x, z).d < STREAM_HALF_WIDTH + 0.8 || town.blocked(x, z, 0.25)) continue;
+    inst.place(i % 2 === 0 ? 'Clover_1' : 'Clover_2', x, heightAt(x, z) - 0.02, z, rand() * 6.28, 0.42 + rand() * 0.35, leafTint(), false);
   }
 
   // Pebbles and a few boulders along the stream banks.

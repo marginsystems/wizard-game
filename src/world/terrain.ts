@@ -3,7 +3,7 @@ import { fbm, smoothstep, valueNoise } from '../util.ts';
 import { craterDelta } from './crater-field.ts';
 
 export const TERRAIN_SIZE = 440;
-export const TERRAIN_SEGMENTS = 400;
+export const TERRAIN_SEGMENTS = 220;
 const HALF = TERRAIN_SIZE / 2;
 
 /**

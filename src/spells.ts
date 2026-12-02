@@ -349,33 +349,33 @@ export class Spells {
     const tilt = new THREE.Quaternion().setFromAxisAngle(swipe, 0.65);
     const mat = new THREE.ShaderMaterial({
       vertexShader: SLASH_VERT, fragmentShader: SLASH_FRAG,
-      uniforms: { uColour: { value: new THREE.Color(0.6, 1.6, 3.6) }, uAlpha: { value: 1 } },
+      uniforms: { uColour: { value: new THREE.Color(0.45, 1.55, 3.3) }, uAlpha: { value: 1 } },
       transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
     });
     const mesh = new THREE.Mesh(this.arc, mat);
     mesh.quaternion.setFromRotationMatrix(basis).premultiply(tilt);
     const start = plane.projectPoint(c.origin, new THREE.Vector3());
-    const centre = start.clone().addScaledVector(fwd, -2.2);
+    const centre = start.clone().addScaledVector(fwd, -2.4);
     mesh.position.copy(centre);
     mesh.renderOrder = 12;
     this.scene.add(mesh);
     const glow = mesh.clone();
     glow.material = mat.clone();
-    (glow.material as THREE.ShaderMaterial).uniforms['uColour']!.value = new THREE.Color(0.3, 0.5, 1.6);
-    glow.scale.setScalar(1.25);
+    (glow.material as THREE.ShaderMaterial).uniforms['uColour']!.value = new THREE.Color(0.55, 0.35, 2.2);
+    glow.scale.setScalar(1.38);
     mesh.add(glow);
     glow.position.set(0, 0, 0);
     glow.quaternion.identity();
     this.slashLine(c);
 
-    this.sfx.whoosh(0.45, 2400, 380, 0.9, 1.2);
-    this.sfx.shimmer(660, 0.08, 0.5);
-    this.fx.shake(0.22);
-    this.fx.punch(0.25, 0.6, 0, 0.12);
+    this.sfx.whoosh(0.65, 2400, 320, 0.95, 1.25);
+    this.sfx.shimmer(660, 0.08, 0.65);
+    this.fx.shake(0.24);
+    this.fx.punch(0.28, 0.62, 0, 0.14);
     // Smooth cinematic bullet-time glide + motion-blur frame blending as Cleave tears through matter!
-    this.fx.bulletTime(0.42, 0.38);
+    this.fx.bulletTime(0.55, 0.42);
 
-    // ---- Earth-Rending Ground Cleave: pierce straight through the earth beneath the slash! ----
+    // ---- Earth-Rending Ground Cleave: pierce straight through the earth all the way across the valley! ----
     let groundCarved = false;
     const flatFwd = fwd.clone().setY(0);
     if (flatFwd.lengthSq() > 1e-4) flatFwd.normalize();
@@ -383,15 +383,15 @@ export class Spells {
     const carveEarth = (): void => {
       if (groundCarved) return;
       groundCarved = true;
-      // Start 4m ahead of the caster and rip a 24m+ glowing trench along the blade's trajectory!
+      // Start 4m ahead of the caster and rip an epic 72m+ glowing canyon trench across the valley!
       const ax = eye.x + flatFwd.x * 4.0, az = eye.z + flatFwd.z * 4.0;
-      const len = 24 * power;
+      const len = 72 * power;
       const bx = ax + flatFwd.x * len, bz = az + flatFwd.z * len;
-      this.onSlash?.(ax, az, bx, bz, 1.85 * power, 1.75 * power);
-      this.fx.fogBurst(0.006, 0x72ccff, 0.36);
-      this.sfx.boom(0.75, new THREE.Vector3((ax + bx) * 0.5, heightAt((ax + bx) * 0.5, (az + bz) * 0.5), (az + bz) * 0.5));
-      // Erupt dirt clods, dust plumes & glowing arcane fissure sparks along the whole ground gash!
-      const steps = 11;
+      this.onSlash?.(ax, az, bx, bz, 2.25 * power, 2.1 * power);
+      this.fx.fogBurst(0.006, 0x72ccff, 0.42);
+      this.sfx.boom(0.85, new THREE.Vector3((ax + bx) * 0.5, heightAt((ax + bx) * 0.5, (az + bz) * 0.5), (az + bz) * 0.5));
+      // Erupt dirt clods, dust plumes & glowing arcane fissure sparks along the full 72m ground gash!
+      const steps = 20;
       const side = new THREE.Vector3(-flatFwd.z, 0, flatFwd.x);
       for (let i = 0; i <= steps; i++) {
         const u = i / steps;
@@ -399,18 +399,18 @@ export class Spells {
         const gz = az + (bz - az) * u;
         const gy = heightAt(gx, gz);
         const gp = new THREE.Vector3(gx, gy + 0.35, gz);
-        this.fx.chips(gp, i % 2 ? new THREE.Color(0.32, 0.23, 0.16) : new THREE.Color(0.48, 0.45, 0.40), 3, 11);
-        this.fx.sparks(gp, new THREE.Color(1.0, 2.8, 5.2), 5, 8, 0.28, 5);
+        this.fx.chips(gp, i % 2 ? new THREE.Color(0.32, 0.23, 0.16) : new THREE.Color(0.48, 0.45, 0.40), 2, 12);
+        this.fx.sparks(gp, new THREE.Color(0.7, 2.1, 4.2), 4, 9, 0.34, 5);
         if (i % 2 === 0) {
           this.fx.smoke.spawn({
             pos: gp,
-            vel: side.clone().multiplyScalar((i % 4 === 0 ? 1 : -1) * 2.5).add(new THREE.Vector3(0, 2.8, 0)),
-            life: 1.15, size: 0.75, sizeEnd: 2.1,
-            colour: new THREE.Color(0.56, 0.48, 0.38), alpha: 0.42, gravity: -0.3, drag: 1.8,
+            vel: side.clone().multiplyScalar((i % 4 === 0 ? 1 : -1) * 3.0).add(new THREE.Vector3(0, 3.2, 0)),
+            life: 1.35, size: 0.85, sizeEnd: 2.4,
+            colour: new THREE.Color(0.56, 0.48, 0.38), alpha: 0.44, gravity: -0.3, drag: 1.8,
           });
         }
       }
-      // Glowing cyan arcane cleft ribbon lingering in the carved earth trench!
+      // Glowing cyan-violet arcane cleft ribbon lingering in the carved earth trench!
       const midX = (ax + bx) * 0.5, midZ = (az + bz) * 0.5;
       const gMat = new THREE.ShaderMaterial({
         vertexShader: SLASH_VERT,
@@ -421,13 +421,13 @@ export class Spells {
             float across = 1.0 - abs(vUv.y - 0.5) * 2.0;
             float along = sin(vUv.x * 3.14159265);
             float core = pow(max(0.0, across), 3.0) * along;
-            vec3 c = mix(vec3(0.45, 1.8, 3.8), vec3(3.2, 3.6, 4.2), core);
-            gl_FragColor = vec4(c, pow(max(0.0, across), 1.4) * along * uAlpha);
+            vec3 c = mix(vec3(0.35, 1.35, 3.2), vec3(2.2, 2.8, 3.4), core);
+            gl_FragColor = vec4(c, pow(max(0.0, across), 1.35) * along * uAlpha);
           }`,
         uniforms: { uAlpha: { value: 1 } },
         transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
       });
-      const gGeo = new THREE.PlaneGeometry(len, 1.9 * power, 16, 1);
+      const gGeo = new THREE.PlaneGeometry(len, 2.35 * power, 36, 1);
       gGeo.rotateX(-Math.PI / 2);
       const yaw = Math.atan2(bx - ax, bz - az) - Math.PI / 2;
       gGeo.rotateY(yaw);
@@ -445,9 +445,9 @@ export class Spells {
       this.active.push({
         update: (dt2) => {
           gt += dt2;
-          const fade = Math.max(0, 1 - gt / 3.4);
+          const fade = Math.max(0, 1 - gt / 4.6);
           gMat.uniforms['uAlpha']!.value = fade * fade;
-          if (gt >= 3.4) { this.scene.remove(gMesh); gGeo.dispose(); gMat.dispose(); return false; }
+          if (gt >= 4.6) { this.scene.remove(gMesh); gGeo.dispose(); gMat.dispose(); return false; }
           return true;
         },
       });
@@ -455,8 +455,8 @@ export class Spells {
 
     const hit = new Set<Prop>();
     const done = new Set<number>();
-    const speed = 52;
-    const range = 48 * power;
+    const speed = 56;
+    const range = 128 * power;
     let travelled = 0, t = 0;
     const eye = c.eye.clone();
     this.active.push({
@@ -465,23 +465,23 @@ export class Spells {
         const step = speed * dt;
         travelled += step;
         mesh.position.addScaledVector(fwd, step);
-        // Grow with distance so the blade keeps its size on screen.
-        const grow = 1 + travelled / 9;
+        // Dramatic sweeping crescent expansion across the valley!
+        const grow = Math.min(8.5, (1 + travelled / 8.5) * 1.42);
         mesh.scale.setScalar(grow * power);
-        const alpha = Math.min(1, t * 20) * (1 - Math.max(0, (travelled - range * 0.7) / (range * 0.3)));
+        const alpha = Math.min(1, t * 20) * (1 - Math.max(0, (travelled - range * 0.78) / (range * 0.22)));
         mat.uniforms['uAlpha']!.value = alpha;
-        (glow.material as THREE.ShaderMaterial).uniforms['uAlpha']!.value = alpha * 0.5;
+        (glow.material as THREE.ShaderMaterial).uniforms['uAlpha']!.value = alpha * 0.55;
         const reach = 3.3 * grow * power;
         const front = tmp.copy(mesh.position).sub(eye).dot(fwd) + reach;
         const edgeCentre = tmp2.copy(mesh.position).addScaledVector(fwd, reach * 0.75);
-        for (let i = 0; i < 3; i++) {
-          const a = (Math.random() - 0.5) * Math.PI * 0.9;
+        for (let i = 0; i < 4; i++) {
+          const a = (Math.random() - 0.5) * Math.PI * 0.95;
           const p = mesh.position.clone().addScaledVector(fwd, Math.cos(a) * reach).addScaledVector(swipe, Math.sin(a) * reach);
-          this.fx.glow.spawn({ pos: p, vel: fwd.clone().multiplyScalar(6).add(randomInSphere(new THREE.Vector3(), 2)), life: 0.35, size: 0.35, sizeEnd: 0, colour: new THREE.Color(0.8, 1.8, 3.5), drag: 3 });
+          this.fx.glow.spawn({ pos: p, vel: fwd.clone().multiplyScalar(8).add(randomInSphere(new THREE.Vector3(), 2.5)), life: 0.42, size: 0.42, sizeEnd: 0, colour: new THREE.Color(0.55, 1.55, 3.2), drag: 2.6 });
         }
-        const dv = fwd.clone().setY(0).normalize().multiplyScalar(7 * power).addScaledVector(swipe, 5 * power).add(new THREE.Vector3(0, 2, 0));
-        // Trigger ground-piercing trench as soon as the blade sweeps close to the earth!
-        if (!groundCarved && travelled > 3.5 && edgeCentre.y - reach * 0.7 < heightAt(edgeCentre.x, edgeCentre.z) + 3.2) {
+        const dv = fwd.clone().setY(0).normalize().multiplyScalar(7.5 * power).addScaledVector(swipe, 5.5 * power).add(new THREE.Vector3(0, 2.2, 0));
+        // Trigger ground-piercing 72m canyon trench whenever the blade sweeps near the valley floor!
+        if (!groundCarved && travelled > 3.0 && edgeCentre.y - reach * 0.85 < heightAt(edgeCentre.x, edgeCentre.z) + 5.5) {
           carveEarth();
         }
         // Buildings and loose pieces: cut at most 1 structure per frame during smooth slow-mo (zero CPU stutter!).

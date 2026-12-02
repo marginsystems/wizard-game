@@ -417,7 +417,7 @@ export class ValleyCreatures {
     const gemMat = new THREE.MeshStandardMaterial({
       color: 0xf4a8ff,
       emissive: 0xc238ff,
-      emissiveIntensity: 2.8,
+      emissiveIntensity: 1.25,
       roughness: 0.16,
       metalness: 0.25,
       flatShading: true,

@@ -64,10 +64,32 @@ export class CamOverlay {
       g.globalAlpha = 1;
     }
     // Map mirrored image coords onto the cover-fit canvas.
-    const vw = this.video.videoWidth || 640, vh = this.video.videoHeight || 480;
+    const vw = this.video.videoWidth || 320, vh = this.video.videoHeight || 240;
     const k = Math.max(w / vw, h / vh);
     const ox = (w - vw * k) / 2, oy = (h - vh * k) / 2;
     const map = (p: { x: number; y: number }): [number, number] => [ox + p.x * vw * k, oy + p.y * vh * k];
+
+    // Subtle spatial lock divider so the player clearly sees MOVE | CAST zones (never flips!).
+    g.save();
+    g.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+    g.lineWidth = 1 * dpr;
+    g.setLineDash([4 * dpr, 4 * dpr]);
+    g.beginPath();
+    g.moveTo(w * 0.5, 24 * dpr);
+    g.lineTo(w * 0.5, h - 8 * dpr);
+    g.stroke();
+    g.setLineDash([]);
+    g.font = `600 ${8.5 * dpr}px system-ui, -apple-system, sans-serif`;
+    g.textBaseline = 'bottom';
+    const leftRole = this.hand === 'right' ? 'MOVE' : 'CAST';
+    const rightRole = this.hand === 'right' ? 'CAST' : 'MOVE';
+    g.fillStyle = leftRole === 'MOVE' ? 'rgba(157, 255, 176, 0.72)' : 'rgba(143, 216, 255, 0.78)';
+    g.textAlign = 'left';
+    g.fillText(leftRole, 8 * dpr, h - 6 * dpr);
+    g.fillStyle = rightRole === 'CAST' ? 'rgba(143, 216, 255, 0.78)' : 'rgba(157, 255, 176, 0.72)';
+    g.textAlign = 'right';
+    g.fillText(rightRole, w - 8 * dpr, h - 6 * dpr);
+    g.restore();
 
     if (frame) this.trail.push({ x: state.palm.x, y: state.palm.y, t: now });
     while (this.trail.length && this.trail[0]!.t < now - 350) this.trail.shift();

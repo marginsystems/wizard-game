@@ -13,33 +13,52 @@ const SPELL_GLOW: Record<SpellKind | 'idle', THREE.Color> = {
   blackhole: new THREE.Color(0.76, 0.36, 1.0),
 };
 
+let sharedBarkTex: THREE.Texture | null = null;
+function getBarkTexture(): THREE.Texture {
+  if (!sharedBarkTex) {
+    sharedBarkTex = new THREE.TextureLoader().load('assets/nature/Bark_TwistedTree.png');
+    sharedBarkTex.wrapS = sharedBarkTex.wrapT = THREE.RepeatWrapping;
+    sharedBarkTex.repeat.set(2, 6);
+    sharedBarkTex.colorSpace = THREE.SRGBColorSpace;
+  }
+  return sharedBarkTex;
+}
+
 /**
- * Stylized curved gnarled wooden wizard staff with a glowing floating crystal
- * orb for first-person view (and shared geometry builder for third-person).
+ * High-detail gnarled wooden wizard staff with real bark grain texture, ornate gold filigree
+ * claw cradle, braided leather grip, and a crisp faceted prism crystal.
  */
 export function buildStylizedStaff(): { group: THREE.Group; crystal: THREE.Mesh; crystalMat: THREE.MeshStandardMaterial; halo: THREE.Mesh; haloMat: THREE.MeshBasicMaterial; tip: THREE.Object3D } {
   const group = new THREE.Group();
+  const barkTex = getBarkTexture();
 
   const woodMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color().setRGB(0.37, 0.23, 0.13, THREE.SRGBColorSpace),
-    roughness: 0.86,
+    color: new THREE.Color().setRGB(0.62, 0.46, 0.34, THREE.SRGBColorSpace),
+    map: barkTex,
+    bumpMap: barkTex,
+    bumpScale: 0.028,
+    roughness: 0.84,
     metalness: 0.04,
   });
   const barkDarkMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color().setRGB(0.24, 0.14, 0.08, THREE.SRGBColorSpace),
-    roughness: 0.92,
+    color: new THREE.Color().setRGB(0.38, 0.26, 0.18, THREE.SRGBColorSpace),
+    map: barkTex,
+    bumpMap: barkTex,
+    bumpScale: 0.02,
+    roughness: 0.90,
   });
   const leatherMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color().setRGB(0.22, 0.13, 0.26, THREE.SRGBColorSpace),
-    roughness: 0.78,
+    color: new THREE.Color().setRGB(0.24, 0.13, 0.28, THREE.SRGBColorSpace),
+    roughness: 0.72,
+    metalness: 0.08,
   });
   const goldMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color().setRGB(0.92, 0.74, 0.32, THREE.SRGBColorSpace),
-    roughness: 0.32,
-    metalness: 0.75,
+    color: new THREE.Color().setRGB(0.94, 0.76, 0.36, THREE.SRGBColorSpace),
+    roughness: 0.26,
+    metalness: 0.84,
   });
 
-  // Main gnarled shaft curving into a graceful spiral crook cradling the crystal.
+  // Main gnarled shaft curving into a graceful spiral crook cradling the crystal (smooth 20-seg cross-section).
   const shaftCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(0.0, -0.78, 0.0),
     new THREE.Vector3(0.015, -0.32, 0.01),
@@ -52,18 +71,20 @@ export function buildStylizedStaff(): { group: THREE.Group; crystal: THREE.Mesh;
     new THREE.Vector3(0.095, 1.11, 0.0),
     new THREE.Vector3(0.115, 0.99, 0.015),
   ]);
-  const shaftGeo = new THREE.TubeGeometry(shaftCurve, 44, 0.036, 12, false);
-  // Taper radius gently from thicker bottom to slender curved tip.
+  const radialSegs = 18;
+  const shaftGeo = new THREE.TubeGeometry(shaftCurve, 52, 0.036, radialSegs, false);
+  // Taper radius gently from thicker carved base to slender spiral tip with organic wood ridges.
   const pos = shaftGeo.attributes['position'] as THREE.BufferAttribute;
   const center = new THREE.Vector3();
   const v = new THREE.Vector3();
-  for (let i = 0; i <= 44; i++) {
-    const t = i / 44;
+  for (let i = 0; i <= 52; i++) {
+    const t = i / 52;
     shaftCurve.getPointAt(t, center);
-    const scale = t < 0.65 ? 1.14 - t * 0.18 : 1.02 - (t - 0.65) * 1.35;
-    for (let j = 0; j <= 12; j++) {
-      const idx = i * 13 + j;
-      v.fromBufferAttribute(pos, idx).sub(center).multiplyScalar(Math.max(0.36, scale)).add(center);
+    const scale = t < 0.65 ? 1.16 - t * 0.18 : 1.04 - (t - 0.65) * 1.38;
+    for (let j = 0; j <= radialSegs; j++) {
+      const idx = i * (radialSegs + 1) + j;
+      const ridge = 1 + 0.055 * Math.sin(j * 3 + t * 14);
+      v.fromBufferAttribute(pos, idx).sub(center).multiplyScalar(Math.max(0.36, scale) * ridge).add(center);
       pos.setXYZ(idx, v.x, v.y, v.z);
     }
   }
@@ -72,62 +93,79 @@ export function buildStylizedStaff(): { group: THREE.Group; crystal: THREE.Mesh;
   shaft.castShadow = true;
   group.add(shaft);
 
-  // Secondary small wooden tendril branching near the cradle.
+  // Two intertwined wooden root-tendrils & gilded vine wrap cradling the gem!
   const twigCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-0.015, 0.68, 0.02),
-    new THREE.Vector3(0.065, 0.78, 0.04),
-    new THREE.Vector3(0.09, 0.89, 0.02),
+    new THREE.Vector3(-0.015, 0.66, 0.02),
+    new THREE.Vector3(0.068, 0.78, 0.042),
+    new THREE.Vector3(0.095, 0.90, 0.02),
   ]);
-  const twig = new THREE.Mesh(new THREE.TubeGeometry(twigCurve, 14, 0.011, 7, false), barkDarkMat);
-  group.add(twig);
+  group.add(new THREE.Mesh(new THREE.TubeGeometry(twigCurve, 18, 0.012, 10, false), barkDarkMat));
+  const twigCurve2 = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0.012, 0.64, -0.022),
+    new THREE.Vector3(-0.065, 0.79, -0.045),
+    new THREE.Vector3(-0.088, 0.93, -0.015),
+  ]);
+  group.add(new THREE.Mesh(new THREE.TubeGeometry(twigCurve2, 18, 0.010, 10, false), barkDarkMat));
 
-  // Leather grip wrap + golden collars.
-  const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.033, 0.035, 0.24, 12), leatherMat);
+  // Braided leather grip + stacked ornamental gold collars & pommel cap.
+  const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.037, 0.26, 20), leatherMat);
   grip.position.set(0.0, 0.1, -0.005);
   group.add(grip);
-  for (const y of [-0.02, 0.22, 0.63]) {
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.035, 0.007, 8, 18), goldMat);
+  for (let i = 0; i < 5; i++) {
+    const strap = new THREE.Mesh(new THREE.TorusGeometry(0.037, 0.0045, 8, 24), goldMat);
+    strap.rotation.set(Math.PI / 2 + 0.18, 0, i * 0.5);
+    strap.position.set(0, -0.01 + i * 0.055, -0.005);
+    group.add(strap);
+  }
+  for (const y of [-0.03, 0.23, 0.63, 0.72]) {
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(y > 0.6 ? 0.038 : 0.036, 0.0075, 10, 24), goldMat);
     ring.rotation.x = Math.PI / 2;
     ring.position.set(0, y, 0);
     group.add(ring);
   }
 
-  // Floating glowing faceted crystal inside the crook.
+  // Floating faceted prism crystal inside the crook (balanced emissive so facets stay razor-sharp — zero whiteout!).
   const tip = new THREE.Object3D();
   tip.position.set(-0.01, 0.99, 0.0);
   group.add(tip);
 
+  // Delicate ornate gilded cradle ring beneath the crystal.
+  const cradleRing = new THREE.Mesh(new THREE.TorusGeometry(0.056, 0.0055, 8, 28), goldMat);
+  cradleRing.rotation.x = Math.PI / 2;
+  cradleRing.position.set(-0.01, 0.87, 0);
+  group.add(cradleRing);
+
   const crystalMat = new THREE.MeshStandardMaterial({
-    color: 0xb8f0ff,
-    emissive: 0x56c8ff,
-    emissiveIntensity: 2.1,
-    roughness: 0.16,
-    metalness: 0.18,
+    color: 0x2298e8,
+    emissive: 0x1068c8,
+    emissiveIntensity: 0.48,
+    roughness: 0.08,
+    metalness: 0.36,
     flatShading: true,
   });
-  const crystal = new THREE.Mesh(new THREE.OctahedronGeometry(0.068, 0), crystalMat);
-  crystal.scale.set(0.88, 1.48, 0.88);
+  const crystal = new THREE.Mesh(new THREE.OctahedronGeometry(0.068, 1), crystalMat);
+  crystal.scale.set(0.84, 1.48, 0.84);
   crystal.position.copy(tip.position);
   group.add(crystal);
 
-  // Inner hot core for vibrant stylized cartoon pop.
+  // Subtle luminous inner gem heart (deep sapphire-cyan tint so facets read razor-sharp!).
   const core = new THREE.Mesh(
-    new THREE.OctahedronGeometry(0.032, 0),
-    new THREE.MeshBasicMaterial({ color: 0xeaffff }),
+    new THREE.OctahedronGeometry(0.028, 0),
+    new THREE.MeshBasicMaterial({ color: 0x46b8f5 }),
   );
-  core.scale.set(0.85, 1.35, 0.85);
+  core.scale.set(0.82, 1.35, 0.82);
   crystal.add(core);
 
-  // Thin luminous arcane halo orbiting the crystal.
+  // Thin crisp gilded arcane astrolabe halo orbiting the crystal.
   const haloMat = new THREE.MeshBasicMaterial({
-    color: new THREE.Color(1.4, 2.2, 3.0),
+    color: new THREE.Color(0.55, 1.15, 1.65),
     transparent: true,
-    opacity: 0.72,
+    opacity: 0.55,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
   });
-  const halo = new THREE.Mesh(new THREE.RingGeometry(0.095, 0.112, 32), haloMat);
+  const halo = new THREE.Mesh(new THREE.RingGeometry(0.095, 0.106, 40), haloMat);
   halo.position.copy(tip.position);
   group.add(halo);
 
@@ -195,7 +233,7 @@ export class FirstPersonStaff {
       const l = Math.hypot(screenDir.x, screenDir.y) || 1;
       this.slashDir.set(screenDir.x / l, screenDir.y / l);
     }
-    this.crystalMat.emissiveIntensity = 12;
+    this.crystalMat.emissiveIntensity = 4.2;
   }
 
   tipWorld(out = new THREE.Vector3()): THREE.Vector3 {
@@ -325,15 +363,15 @@ export class FirstPersonStaff {
     this.pivot.position.set(px, py, pz);
     this.pivot.rotation.set(rx, ry, rz);
 
-    // Crystal glow color & lively spin.
+    // Crystal glow color & lively spin (crisp vibrant facets without clipping to flat white!).
     const activeKey: SpellKind | 'idle' = zenithCharge > 0.02 ? 'zenith' : drawingCut ? 'cleave' : this.castSpell ?? readySpell ?? 'idle';
     this.glowCol.lerp(SPELL_GLOW[activeKey], 1 - Math.exp(-9 * dt));
     const energy = Math.max(charge, zenithCharge, drawingCut ? 0.8 : 0);
-    this.crystalMat.color.copy(this.glowCol).lerp(new THREE.Color(1, 1, 1), 0.35);
+    this.crystalMat.color.copy(this.glowCol).multiplyScalar(0.68);
     this.crystalMat.emissive.copy(this.glowCol);
     this.crystalMat.emissiveIntensity = damp(
       this.crystalMat.emissiveIntensity,
-      2.1 + energy * 5.8 + Math.sin(this.time * 4) * 0.45,
+      0.46 + energy * 1.35 + Math.sin(this.time * 4) * 0.12,
       7,
       dt,
     );
@@ -341,8 +379,8 @@ export class FirstPersonStaff {
     this.crystal.rotation.x = Math.sin(this.time * 2.5) * 0.12;
     this.crystal.position.y = this.tip.position.y + Math.sin(this.time * 3.2) * 0.014;
 
-    this.haloMat.color.copy(this.glowCol).multiplyScalar(2.4 + energy * 3.5);
-    this.haloMat.opacity = 0.42 + energy * 0.52;
+    this.haloMat.color.copy(this.glowCol).multiplyScalar(1.05 + energy * 1.35);
+    this.haloMat.opacity = 0.36 + energy * 0.42;
     this.halo.rotation.z += dt * (1.8 + energy * 8);
     this.halo.rotation.x = Math.PI * 0.36 + Math.sin(this.time * 1.9) * 0.25;
     this.halo.scale.setScalar(1 + energy * 0.55 + Math.sin(this.time * 6) * 0.05);

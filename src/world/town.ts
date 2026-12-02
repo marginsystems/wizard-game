@@ -730,6 +730,29 @@ export function buildTown(kit: Kit, terrain: Terrain, physics: Physics): Town {
   buildStoneBridge(kit, 38, -23, 0.58, buildings, footprints, terrain);
   buildStoneMonolith(kit, -13, 15, buildings, footprints, terrain);
 
+  // High-detail sculpted Gothic GLB landmarks (from gothic_chapel, monument & gothic kits) enriching the skyline & village!
+  if (kit.has('Monument')) landmark('Monument', -2, -27, 0.15, 1.35, 'breakable');
+  if (kit.has('Mausoleum')) landmark('Mausoleum', 36, 12, -0.85, 1.15, 'breakable');
+  if (kit.has('Chapel_Wall_Window')) landmark('Chapel_Wall_Window', 23, -30, 0.5, 1.25, 'breakable');
+  if (kit.has('Chapel_Pillar_Broken')) {
+    landmark('Chapel_Pillar_Broken', 19, -28, 0.2, 1.25, 'breakable');
+    landmark('Chapel_Pillar_Broken', 28, -27, -0.6, 1.15, 'breakable');
+  }
+  if (kit.has('Bell_Fallen')) landmark('Bell_Fallen', 31, 9, 0.4, 1.2, 'breakable');
+  if (kit.has('Candle_Cluster')) {
+    for (const [cx, cz, ry] of [[21, -2, 0.2], [29, -6, 1.8], [33, 11, -0.5]] as const) {
+      inst.place('Candle_Cluster', cx, heightAt(cx, cz) - 0.04, cz, ry, 1.25);
+    }
+  }
+  if (kit.has('Lamp_Gothic')) {
+    const lamps: [number, number, number][] = [
+      [-6.5, 13.5, 0.2], [-11.5, -8.5, 0.1], [6.5, -23.0, -0.3], [16.5, -7.5, 0.8], [-22.5, 3.5, 0.5],
+    ];
+    for (const [lx, lz, ry] of lamps) {
+      inst.place('Lamp_Gothic', lx, heightAt(lx, lz) - 0.06, lz, ry, 1.1);
+    }
+  }
+
   const blocked = (x: number, z: number, margin: number): boolean => {
     for (const f of footprints) if (Math.abs(x - f.cx) < f.hw + margin && Math.abs(z - f.cz) < f.hd + margin) return true;
     return false;

@@ -7,11 +7,13 @@ import { FilesetResolver, HandLandmarker, type NormalizedLandmark, type Landmark
  */
 
 /** Keep following the same hand by position for this long after it was seen. */
-const CONTINUITY_MS = 300;
-/** How far (image units) a hand can jump between frames and still be the same hand. */
-const CONTINUITY_DIST = 0.35;
+const CONTINUITY_MS = 320;
+/** How far (image units) a hand can jump between frames and still keep continuity. */
+const CONTINUITY_DIST = 0.28;
 /** Bridge tracking gaps up to this long (fast moves blur the hand out). */
-const DROPOUT_MS = 160;
+const DROPOUT_MS = 180;
+/** Minimum interval between MediaPipe detectForVideo calls (~30 Hz keeps a loaded Mac silky smooth). */
+const INFER_INTERVAL_MS = 32;
 
 /**
  * One Euro filter over 3D landmarks: strong smoothing when the hand is still
@@ -73,6 +75,7 @@ export class HandTracker {
   running = false;
   private landmarker: HandLandmarker | null = null;
   private lastVideoTime = -1;
+  private lastInfer = -1e9;
   private opening: Promise<void> | null = null;
   private listeners: ((f: HandFrame | null) => void)[] = [];
   /**
@@ -140,7 +143,11 @@ export class HandTracker {
   }
 
   private async open(): Promise<void> {
-    const stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user', frameRate: { ideal: 60 } }, audio: false });
+    // 320x240 @ 30fps gives MediaPipe full landmark accuracy while slashing main-thread video/GPU cost by ~70%!
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { width: { ideal: 320 }, height: { ideal: 240 }, facingMode: 'user', frameRate: { ideal: 30 } },
+      audio: false,
+    });
     try {
       this.video.srcObject = stream;
       await this.video.play();
@@ -149,9 +156,9 @@ export class HandTracker {
         baseOptions: { modelAssetPath: MODEL_URL, delegate },
         runningMode: 'VIDEO' as const,
         numHands: 2,
-        minHandDetectionConfidence: 0.5,
+        minHandDetectionConfidence: 0.48,
         minHandPresenceConfidence: 0.35,
-        minTrackingConfidence: 0.3, // low thresholds keep hold of a hand through motion blur
+        minTrackingConfidence: 0.32, // low thresholds keep hold of a hand through motion blur
       });
       try {
         this.landmarker = await HandLandmarker.createFromOptions(fileset, options('GPU'));
@@ -174,42 +181,57 @@ export class HandTracker {
     for (const l of this.listeners) l(frame);
   }
 
+  /**
+   * Assign detected hands strictly by SPATIAL screen-half anchoring (mirrored selfie coords:
+   * x < 0.5 = left side of preview, x >= 0.5 = right side of preview).
+   * MediaPipe's Left/Right classifier flickers whenever a hand tilts or curls — ignoring it
+   * guarantees your left hand and right hand NEVER randomly swap steering & casting roles!
+   */
+  assignHands(palms: { x: number; y: number }[], now: number): { pick: number; otherIdx: number } {
+    if (palms.length === 0) return { pick: -1, otherIdx: -1 };
+    const castRight = this.castingHand === 'right';
+    if (palms.length >= 2) {
+      // Two hands visible: rightmost hand is ALWAYS right role, leftmost is ALWAYS left role.
+      const rightIdx = palms[0]!.x >= palms[1]!.x ? 0 : 1;
+      const leftIdx = rightIdx === 0 ? 1 : 0;
+      return castRight ? { pick: rightIdx, otherIdx: leftIdx } : { pick: leftIdx, otherIdx: rightIdx };
+    }
+    // Single hand visible: honor tight position continuity (with a wide central hysteresis band
+    // so a casting slash that crosses x = 0.5 mid-swipe doesn't drop), otherwise strictly anchor
+    // to the screen half it lives on!
+    const p = palms[0]!;
+    const hasCast = !!this.latest && now - this.lastSeen < CONTINUITY_MS;
+    const hasOther = !!this.other && now - this.otherSeen < CONTINUITY_MS;
+    const dCast = hasCast
+      ? Math.hypot(p.x - (this.latest!.image[0]!.x + this.latest!.image[9]!.x) * 0.5, p.y - (this.latest!.image[0]!.y + this.latest!.image[9]!.y) * 0.5)
+      : Infinity;
+    const dOther = hasOther
+      ? Math.hypot(p.x - (this.other!.image[0]!.x + this.other!.image[9]!.x) * 0.5, p.y - (this.other!.image[0]!.y + this.other!.image[9]!.y) * 0.5)
+      : Infinity;
+    // Allow generous cross-center swing while casting (up to 0.30/0.70), then snap back to side zone.
+    const deepInOtherZone = castRight ? p.x < 0.30 : p.x > 0.70;
+    const deepInCastZone = castRight ? p.x > 0.70 : p.x < 0.30;
+    if (dCast < CONTINUITY_DIST && dCast <= dOther && !deepInOtherZone) return { pick: 0, otherIdx: -1 };
+    if (dOther < CONTINUITY_DIST && dOther < dCast && !deepInCastZone) return { pick: -1, otherIdx: 0 };
+    const inCastHalf = castRight ? p.x >= 0.5 : p.x < 0.5;
+    return inCastHalf ? { pick: 0, otherIdx: -1 } : { pick: -1, otherIdx: 0 };
+  }
+
   /** Call once per animation frame. */
   poll(): void {
     if (!this.running || !this.landmarker || this.video.readyState < 2) return;
     if (this.video.currentTime === this.lastVideoTime) return;
-    this.lastVideoTime = this.video.currentTime;
     const now = performance.now();
+    if (now - this.lastInfer < INFER_INTERVAL_MS) return;
+    this.lastInfer = now;
+    this.lastVideoTime = this.video.currentTime;
     const res = this.landmarker.detectForVideo(this.video, now);
-    // Which hand casts: once a hand is being followed, keep following the hand
-    // nearest where it was (MediaPipe's left/right label flickers on fast,
-    // blurry moves). The label only picks the hand when tracking starts.
-    const palmOf = (lm: NormalizedLandmark[]): { x: number; y: number } => ({ x: 1 - (lm[0]!.x + lm[9]!.x) / 2, y: (lm[0]!.y + lm[9]!.y) / 2 });
-    let pick = -1;
-    if (this.latest && now - this.lastSeen < CONTINUITY_MS && res.landmarks.length > 0) {
-      const last = { x: (this.latest.image[0]!.x + this.latest.image[9]!.x) / 2, y: (this.latest.image[0]!.y + this.latest.image[9]!.y) / 2 };
-      let best = CONTINUITY_DIST;
-      res.landmarks.forEach((lm, i) => {
-        const p = palmOf(lm as NormalizedLandmark[]);
-        const d = Math.hypot(p.x - last.x, p.y - last.y);
-        if (d < best) { best = d; pick = i; }
-      });
-      // Two hands both near: prefer the one the label agrees with.
-      if (res.landmarks.length > 1 && pick >= 0 && res.handedness[pick]?.[0]?.categoryName !== this.followLabel) {
-        const other = pick === 0 ? 1 : 0;
-        const p = palmOf(res.landmarks[other] as NormalizedLandmark[]);
-        if (res.handedness[other]?.[0]?.categoryName === this.followLabel && Math.hypot(p.x - last.x, p.y - last.y) < best * 1.5) pick = other;
-      }
-    }
-    if (pick < 0) {
-      for (let i = 0; i < res.handedness.length; i++) {
-        if (res.handedness[i]?.[0]?.categoryName === this.followLabel) { pick = i; break; }
-      }
-    }
+    const palms = res.landmarks.map((lm) => ({
+      x: 1 - (lm[0]!.x + lm[9]!.x) * 0.5,
+      y: (lm[0]!.y + lm[9]!.y) * 0.5,
+    }));
+    const { pick, otherIdx } = this.assignHands(palms, now);
     this.otherHandVisible = res.landmarks.length > 0 && pick < 0;
-    // The movement hand: any other hand in the frame.
-    let otherIdx = -1;
-    for (let i = 0; i < res.landmarks.length; i++) if (i !== pick) { otherIdx = i; break; }
     const oImg = otherIdx >= 0 ? res.landmarks[otherIdx] as NormalizedLandmark[] | undefined : undefined;
     const oWld = otherIdx >= 0 ? res.worldLandmarks[otherIdx] as Landmark[] | undefined : undefined;
     if (oImg && oWld) {

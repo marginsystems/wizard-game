@@ -183,9 +183,11 @@ export function createPost(renderer: THREE.WebGLRenderer, scene: THREE.Scene, ca
   const target = new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType });
   const composer = new EffectComposer(renderer, target);
   composer.addPass(new RenderPass(scene, camera));
-  const bloom = new UnrealBloomPass(new THREE.Vector2(size.x, size.y), 0.56, 0.85, 0.76);
+  // Selective cinematic bloom: crisp halos on blazing spells & rune cores without blowing white/pastel geometry out!
+  const bloom = new UnrealBloomPass(new THREE.Vector2(size.x, size.y), 0.34, 0.58, 0.92);
   composer.addPass(bloom);
   const afterimage = new AfterimagePass(0.14);
+  afterimage.enabled = false;
   composer.addPass(afterimage);
   const impact = new ShaderPass(ImpactShader);
   impact.uniforms['uPixel']!.value.set(1 / size.x, 1 / size.y);
