@@ -11,6 +11,7 @@ import { NATURE_MODELS, scatterNature } from './world/scatter.ts';
 import { createStream } from './world/water.ts';
 import { ValleyLife } from './world/life.ts';
 import { ValleyCreatures } from './world/creatures.ts';
+import { buildMonuments } from './world/monuments.ts';
 import { createPost } from './fx/post.ts';
 import { Effects, randomInSphere } from './fx/effects.ts';
 import { Destructibles, placeDestructibles } from './destructibles.ts';
@@ -99,6 +100,8 @@ async function main(): Promise<void> {
   scene.add(stream.mesh);
   const life = new ValleyLife();
   scene.add(life.group);
+  const monuments = buildMonuments();
+  scene.add(monuments.group);
 
   const post = createPost(renderer, scene, camera);
   const fx = new Effects(scene, post, field);
@@ -120,6 +123,7 @@ async function main(): Promise<void> {
   progress(0.86, 'Waking the meadow sheep…');
   const player = new Player(physics);
   await player.load();
+  player.onBump = (pos, dir) => props.bumpNear(pos, dir, 1.75);
   scene.add(player.root);
   progress(0.96, 'Igniting arcane spells…');
 
@@ -146,6 +150,7 @@ async function main(): Promise<void> {
     lighting.setPlanet(p);
     meadow.setPlanet(p);
     life.setPlanet(p);
+    monuments.setPlanet(p);
     creatures.setPlanet(p);
     terrainMat.color.setHex(meta.terrainTint);
     player.gravityScale = meta.gravityScale;
@@ -424,13 +429,13 @@ async function main(): Promise<void> {
     }
   };
   const CUE_LABEL: Record<SpellKind, string> = {
-    cleave: 'Pinch · Drag to slice',
-    fireball: 'Point · Flick Fireball',
-    push: 'Open Palm · Push Forward',
-    meteor: 'Fist · Slam Down',
+    cleave: 'Pinch · Drag Wide to Slice',
+    fireball: 'Point · Ready · Flick Fireball',
+    push: 'Open Palm · Ready · Push Forward',
+    meteor: 'Fist · Ready · Slam Down',
     zenith: 'Peace · Charging Zenith',
-    bolt: 'Horns · Flick Lightning',
-    blackhole: 'Thumbs Up · Open Black Hole',
+    bolt: 'Horns · Ready · Flick Lightning',
+    blackhole: 'Thumbs Up · Opening Black Hole',
   };
   const frame = (): void => {
     const tMs = performance.now();
@@ -557,7 +562,7 @@ async function main(): Promise<void> {
     // Player moves in real-ish time during precision Cleave aim (only world slows!).
     player.update(drawingCut ? dt * 0.45 : gdt, playing ? input : null, playing && input.locked);
     physics.step(gdt, () => {});
-    props.update(gdt);
+    props.update(gdt, player.position);
     chunks.update(gdt);
     coolCuts(gdt);
     spells.update(gdt);
@@ -626,6 +631,7 @@ async function main(): Promise<void> {
     const nightFactor = lighting.planet === 'aether' || lighting.mood === 'twilight' ? 1 : lighting.planet === 'mars' || lighting.mood === 'sunset' ? 0.55 : 0;
     town.updateAmbience(now, nightFactor, chunks.hasIntact('stone tower'));
     life.update(gdt);
+    monuments.update(now, gdt);
     if (playing) spells.checkHoleWalkIn(player.position);
     creatures.update(gdt, player.position, player.horizSpeed(), spells.blackHolePos());
 
@@ -752,12 +758,15 @@ async function main(): Promise<void> {
     }
     const cue = zenithCharge > 0.02
       ? 'Zenith · Release to Hurl Sun'
-      : drawingCut
-        ? 'Cleave · Time-Slow Aim'
-        : handMode && handFrame && st.readySpell
-          ? CUE_LABEL[st.readySpell]
-          : null;
-    hud.setPoseFeedback(readySpell, zenithCharge > 0.02 ? zenithCharge : drawingCut ? 1 : 0, cue);
+      : st.blackHoleCharge > 0.04
+        ? 'Black Hole · Keep Holding 👍'
+        : drawingCut
+          ? 'Cleave · Drag Wide & Release'
+          : handMode && handFrame && st.readySpell
+            ? CUE_LABEL[st.readySpell]
+            : null;
+    const ringCharge = zenithCharge > 0.02 ? zenithCharge : st.blackHoleCharge > 0.04 ? st.blackHoleCharge : drawingCut ? 1 : (handMode && handFrame ? st.primeProgress : 0);
+    hud.setPoseFeedback(readySpell, ringCharge, cue);
     overlay.otherHand = tracker.otherHandVisible;
     if (handMode && showCam) overlay.draw(handFrame, st, tMs, tracker.other, steer.mode, steer.anchor, steer.knob);
     hud.update(now);

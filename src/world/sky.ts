@@ -31,9 +31,9 @@ export interface Lighting {
 
 const lin = (r: number, g: number, b: number): THREE.Color => new THREE.Color().setRGB(r, g, b, THREE.SRGBColorSpace);
 
-export const HAZE = lin(0.71, 0.82, 0.91);
-const ZENITH = lin(0.20, 0.40, 0.68);
-const MID = lin(0.39, 0.62, 0.84);
+export const HAZE = lin(0.68, 0.82, 0.94);
+const ZENITH = lin(0.13, 0.34, 0.72);
+const MID = lin(0.32, 0.58, 0.88);
 
 const SKY_VERT = /* glsl */ `
   varying vec3 vDir;

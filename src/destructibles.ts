@@ -201,6 +201,21 @@ export class Destructibles {
     }
   }
 
+  /** Gently push aside any resting/loose props the player bumps into so they never trap movement! */
+  bumpNear(centre: THREE.Vector3, dir: THREE.Vector3, radius = 1.7): void {
+    const r2 = radius * radius;
+    for (const p of this.props) {
+      if (!p.alive || !p.body) continue;
+      const dx = p.object.position.x - centre.x;
+      const dz = p.object.position.z - centre.z;
+      if (dx * dx + dz * dz > r2) continue;
+      if (p.resting) this.wake(p, false);
+      if (!p.body) continue;
+      const out = new THREE.Vector3(dx, 0.25, dz).normalize().addScaledVector(dir, 0.8).normalize();
+      this.push(p.body, out.multiplyScalar(3.4), 0.7);
+    }
+  }
+
   private removeBody(p: Prop): void {
     if (p.body) this.physics.remove(p.body);
     p.body = null;
@@ -393,7 +408,7 @@ export class Destructibles {
     for (const s of this.shards) s.dieAt = Math.min(s.dieAt, this.time + Math.random() * 0.3);
   }
 
-  update(dt: number): void {
+  update(dt: number, playerPos?: THREE.Vector3): void {
     this.time += dt;
     for (let i = this.shards.length - 1; i >= 0; i--) {
       const s = this.shards[i]!;
@@ -416,6 +431,11 @@ export class Destructibles {
     for (const p of this.props) {
       if (!p.alive) {
         if (this.time >= p.respawnAt) {
+          // Never respawn a fixed prop right on top of the player (prevents getting wedged!).
+          if (playerPos && (p.home.x - playerPos.x) ** 2 + (p.home.z - playerPos.z) ** 2 < 6.25) {
+            p.respawnAt = this.time + 1.5;
+            continue;
+          }
           p.alive = true;
           p.object.visible = true;
           p.pop.value = 0.01;

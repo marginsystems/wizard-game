@@ -38,7 +38,8 @@ export class HandSteer {
   stick = { x: 0, y: 0 };
   aspect = 4 / 3;
 
-  private pinch = new PinchDetector();
+  // Steering hand uses a slightly wider, ultra-forgiving pinch so holding the joystick never drops!
+  private pinch = new PinchDetector(0.42, 0.62, 2);
   private lastT = -1;
 
   update(frame: HandFrame | null, now: number, dt: number): void {

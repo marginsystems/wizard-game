@@ -56,6 +56,9 @@ export class Player {
   firstPerson = false;
   /** Planetary gravity multiplier (1.0 Earth Meadow, 0.68 Mars, 0.56 Aetheria). */
   gravityScale = 1.0;
+  /** Called when the player bumps into blocking props so resting barrels/fences give way cleanly. */
+  onBump: ((pos: THREE.Vector3, dir: THREE.Vector3) => void) | null = null;
+  private stuckTime = 0;
 
   private model!: THREE.Object3D;
   private mixer!: THREE.AnimationMixer;
@@ -245,9 +248,9 @@ export class Player {
     this.body = w.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(this.position.x, this.position.y, this.position.z));
     this.collider = w.createCollider(RAPIER.ColliderDesc.capsule(HALF_HEIGHT, RADIUS), this.body);
     this.controller = w.createCharacterController(0.03);
-    this.controller.enableAutostep(0.45, 0.25, true);
-    this.controller.enableSnapToGround(0.4);
-    this.controller.setMaxSlopeClimbAngle(THREE.MathUtils.degToRad(52));
+    this.controller.enableAutostep(0.78, 0.18, true);
+    this.controller.enableSnapToGround(0.5);
+    this.controller.setMaxSlopeClimbAngle(THREE.MathUtils.degToRad(62));
     this.controller.setApplyImpulsesToDynamicBodies(true);
     this.controller.setCharacterMass(70);
   }
@@ -365,7 +368,25 @@ export class Player {
     this.controller.computeColliderMovement(this.collider, desired, RAPIER.QueryFilterFlags.EXCLUDE_SENSORS);
     const m = this.controller.computedMovement();
     this.position.x += m.x; this.position.y += m.y; this.position.z += m.z;
-    if (this.position.y < heightAt(this.position.x, this.position.z) - 20) this.position.set(SPAWN_X, heightAt(SPAWN_X, SPAWN_Z) + 2, SPAWN_Z);
+    // Auto-unstuck & prop-shove: if moving forward gets snagged on a resting prop, fence, or seam, knock props aside and smoothly clear!
+    const wantH = Math.hypot(desired.x, desired.z);
+    const gotH = Math.hypot(m.x, m.z);
+    if (moving && wantH > 0.005 && gotH < wantH * 0.22) {
+      this.onBump?.(this.position, wish);
+      this.stuckTime += dt;
+      if (this.stuckTime > 0.16) {
+        // Gently slide over low obstructions / un-wedge from any fixed edge so the player NEVER gets stuck!
+        const slide = Math.min(wantH, speed * dt * 0.72);
+        this.position.x += wish.x * slide;
+        this.position.z += wish.z * slide;
+        const floorY = heightAt(this.position.x, this.position.z) + HALF_HEIGHT + RADIUS + 0.04;
+        if (this.position.y < floorY) this.position.y = floorY;
+      }
+    } else {
+      this.stuckTime = 0;
+    }
+    const minGroundY = heightAt(this.position.x, this.position.z) + HALF_HEIGHT + RADIUS - 0.15;
+    if (this.position.y < minGroundY - 2) this.position.y = minGroundY + 0.35;
     this.body.setNextKinematicTranslation(this.position);
     this.grounded = !this.levitating && this.controller.computedGrounded();
     if (this.grounded && !this.wasGrounded) {

@@ -45,27 +45,30 @@ export function syntheticFrame(t: number, pose: Pose, cx: number, cy: number, sc
   };
 }
 
-const SCRIPT: Record<SpellKind, { pose: Pose; move: (k: number) => { x: number; y: number; s: number }; dur?: number }> = {
-  cleave: { pose: 'open', move: (k) => ({ x: 0.25 + 0.55 * k, y: 0.45 + 0.14 * k, s: 1 }) },
-  fireball: { pose: 'point', move: (k) => ({ x: 0.5, y: 0.6 - 0.25 * k, s: 1 + 0.4 * k }) },
-  push: { pose: 'open', move: (k) => ({ x: 0.5, y: 0.5, s: 1 + 0.8 * k }) },
-  meteor: { pose: 'fist', move: (k) => ({ x: 0.5, y: 0.3 + 0.4 * k, s: 1 }) },
+const SCRIPT: Record<SpellKind, { pose: Pose; endPose?: Pose; move: (k: number) => { x: number; y: number; s: number }; dur?: number }> = {
+  cleave: { pose: 'pinch', endPose: 'open', move: (k) => ({ x: 0.25 + 0.45 * k, y: 0.45 + 0.14 * k, s: 1 }), dur: 820 },
+  fireball: { pose: 'point', move: (k) => ({ x: 0.5, y: 0.6 - 0.3 * k, s: 1 + 0.5 * k }), dur: 760 },
+  push: { pose: 'open', move: (k) => ({ x: 0.5, y: 0.5, s: 1 + 0.9 * k }), dur: 760 },
+  meteor: { pose: 'fist', move: (k) => ({ x: 0.5, y: 0.28 + 0.48 * k, s: 1 }), dur: 760 },
   zenith: { pose: 'peace', move: (k) => ({ x: 0.5, y: 0.55 - 0.12 * k, s: 1 }), dur: 1650 },
-  bolt: { pose: 'horns', move: (k) => ({ x: 0.5, y: 0.55 - 0.22 * k, s: 1 + 0.45 * k }) },
-  blackhole: { pose: 'thumb', move: (k) => ({ x: 0.5, y: 0.58 - 0.26 * k, s: 1 + 0.35 * k }) },
+  bolt: { pose: 'horns', move: (k) => ({ x: 0.5, y: 0.55 - 0.28 * k, s: 1 + 0.5 * k }), dur: 760 },
+  blackhole: { pose: 'thumb', move: () => ({ x: 0.5, y: 0.5, s: 1 }), dur: 900 },
 };
 
-/** Plays a gesture into a sink over ~0.75 s (or ~1.65 s for Zenith) of real time. */
+/** Plays a deliberate primed gesture into a sink over real time. */
 export function playGesture(kind: SpellKind, sink: (f: HandFrame | null) => void): Promise<void> {
-  const { pose, move, dur = 750 } = SCRIPT[kind];
+  const { pose, endPose, move, dur = 760 } = SCRIPT[kind];
   const start = performance.now();
   return new Promise((resolve) => {
     const tick = (): void => {
       const now = performance.now();
       const e = now - start;
-      const k = Math.min(1, Math.max(0, (e - 260) / (dur > 1000 ? dur - 400 : 140)));
+      // Hold calm pose steadily for 280ms to enter Spell Mode, then perform the motion!
+      const moveSpan = endPose ? 260 : dur > 1000 ? dur - 400 : 140;
+      const k = Math.min(1, Math.max(0, (e - 280) / moveSpan));
+      const curPose = endPose && e > 580 ? endPose : pose;
       const m = move(k);
-      sink(syntheticFrame(now, pose, m.x, m.y, m.s));
+      sink(syntheticFrame(now, curPose, m.x, m.y, m.s));
       if (e < dur) requestAnimationFrame(tick);
       else { sink(null); resolve(); }
     };
