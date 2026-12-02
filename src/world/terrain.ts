@@ -190,7 +190,7 @@ function groundMaterial(): THREE.MeshStandardMaterial {
     tex.anisotropy = 4;
   }
   const mat = new THREE.MeshStandardMaterial({
-    map, normalMap, normalScale: new THREE.Vector2(0.48, 0.48), vertexColors: true, roughness: 0.95,
+    map, normalMap, normalScale: new THREE.Vector2(0.95, 0.95), vertexColors: true, roughness: 0.86, metalness: 0.04,
   });
   mat.onBeforeCompile = (sh) => {
     sh.vertexShader = sh.vertexShader

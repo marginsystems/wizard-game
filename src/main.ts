@@ -49,8 +49,8 @@ async function main(): Promise<void> {
   renderer.setSize(innerWidth, innerHeight);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
-  renderer.toneMapping = THREE.NeutralToneMapping;
-  renderer.toneMappingExposure = 1.04;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.06;
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.05, 1500);
@@ -406,7 +406,9 @@ async function main(): Promise<void> {
   let stepDustTimer = 0;
   let splashTimer = 0;
   const aimCheckDir = new THREE.Vector3();
+  const sunWorldTmp = new THREE.Vector3();
   const petalCol = new THREE.Color(1.6, 1.15, 1.35);
+  const dewCol = new THREE.Color(1.85, 2.35, 2.85);
   const CHARGE_COL: Record<SpellKind, THREE.Color> = {
     cleave: new THREE.Color(0.7, 2.2, 4.0),
     fireball: new THREE.Color(4.2, 1.7, 0.35),
@@ -587,6 +589,15 @@ async function main(): Promise<void> {
     lighting.setEventFog(fx.fogBoost, fx.fogTint, fx.fogBlend);
     lighting.follow(player.position);
     lighting.tick(camera, dt);
+    // Project sun direction to screen UV for volumetric crepuscular god-rays!
+    camera.getWorldDirection(aimCheckDir);
+    const sunDot = aimCheckDir.dot(lighting.sunDir);
+    const sunVis = lighting.planet === 'aether' || lighting.mood === 'twilight'
+      ? Math.max(0, sunDot - 0.15) * 0.35
+      : Math.max(0, Math.min(1, (sunDot - 0.05) * 1.45));
+    sunWorldTmp.copy(camera.position).addScaledVector(lighting.sunDir, 400).project(camera);
+    (post.impact.uniforms['uSunScreen']!.value as THREE.Vector2).set(sunWorldTmp.x * 0.5 + 0.5, sunWorldTmp.y * 0.5 + 0.5);
+    post.impact.uniforms['uSunVis']!.value = sunVis;
     // Keep grass & stream lighting synchronized live with Sunset / Twilight sky shifts!
     field.uSunDir.value.copy(lighting.sunDir);
     field.uSunColour.value.copy(lighting.sun.color).multiplyScalar(lighting.sun.intensity / Math.PI);
@@ -636,7 +647,7 @@ async function main(): Promise<void> {
     if (playing) spells.checkHoleWalkIn(player.position);
     creatures.update(gdt, player.position, player.horizSpeed(), spells.blackHolePos());
 
-    // Stream wading splashes OR meadow sprint footstep dust!
+    // Stream wading splashes (with glistening camera lens droplets!) OR meadow sprint footstep dust!
     const inStream = streamInfo(player.position.x, player.position.z).d < STREAM_HALF_WIDTH + 0.3;
     if (player.grounded && inStream && player.horizSpeed() > 1.2) {
       splashTimer += gdt;
@@ -644,7 +655,15 @@ async function main(): Promise<void> {
         splashTimer = 0;
         const foot = player.feet().add(new THREE.Vector3(0, 0.14, 0));
         sfx.splash(player.horizSpeed() > 5.5 ? 0.55 : 0.32, foot);
-        for (let k = 0; k < 6; k++) {
+        fx.splashLens(0.95);
+        for (let k = 0; k < 10; k++) {
+          fx.glow.spawn({
+            pos: foot.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.45, 0.1, (Math.random() - 0.5) * 0.45)),
+            vel: new THREE.Vector3((Math.random() - 0.5) * 2.8, 3.2 + Math.random() * 3.4, (Math.random() - 0.5) * 2.8),
+            life: 0.46, size: 0.12, sizeEnd: 0.02, colour: dewCol, gravity: 13, drag: 0.6,
+          });
+        }
+        for (let k = 0; k < 5; k++) {
           fx.smoke.spawn({
             pos: foot.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.4, 0, (Math.random() - 0.5) * 0.4)),
             vel: new THREE.Vector3((Math.random() - 0.5) * 2.2, 2.5 + Math.random() * 2.5, (Math.random() - 0.5) * 2.2),
@@ -681,20 +700,24 @@ async function main(): Promise<void> {
     }
     moteTimer += gdt;
     const isTwilight = lighting.mood === 'twilight';
-    if (moteTimer > (isTwilight ? 0.06 : 0.13)) {
+    if (moteTimer > (isTwilight ? 0.06 : 0.095)) {
       moteTimer = 0;
       const mp = player.position.clone().add(new THREE.Vector3((Math.random() - 0.5) * 32, Math.random() * 5 - 0.5, (Math.random() - 0.5) * 32));
-      mp.y = Math.max(mp.y, heightAt(mp.x, mp.z) + 0.45);
-      const isPetal = !isTwilight && Math.random() < 0.32;
+      mp.y = Math.max(mp.y, heightAt(mp.x, mp.z) + 0.38);
+      const rM = Math.random();
+      const isDew = !isTwilight && rM < 0.38;
+      const isPetal = !isTwilight && rM >= 0.38 && rM < 0.62;
       fx.glow.spawn({
         pos: mp,
         vel: isPetal
           ? new THREE.Vector3(1.1 + Math.random() * 0.6, -0.35 - Math.random() * 0.25, -0.4 + Math.random() * 0.5)
-          : new THREE.Vector3((Math.random() - 0.5) * (isTwilight ? 1.4 : 0.7), 0.25 + Math.random() * 0.45, (Math.random() - 0.5) * (isTwilight ? 1.4 : 0.7)),
-        life: 2.6 + Math.random() * 1.4,
-        size: isTwilight ? 0.22 : isPetal ? 0.14 : 0.11,
+          : isDew
+            ? new THREE.Vector3((Math.random() - 0.5) * 0.4, -0.15 + Math.random() * 0.35, (Math.random() - 0.5) * 0.4)
+            : new THREE.Vector3((Math.random() - 0.5) * (isTwilight ? 1.4 : 0.7), 0.25 + Math.random() * 0.45, (Math.random() - 0.5) * (isTwilight ? 1.4 : 0.7)),
+        life: isDew ? 1.6 + Math.random() * 0.9 : 2.6 + Math.random() * 1.4,
+        size: isTwilight ? 0.22 : isDew ? 0.085 : isPetal ? 0.14 : 0.11,
         sizeEnd: 0,
-        colour: isTwilight ? fireflyCol : isPetal ? petalCol : moteCol,
+        colour: isTwilight ? fireflyCol : isDew ? dewCol : isPetal ? petalCol : moteCol,
         drag: 0.4,
       });
     }

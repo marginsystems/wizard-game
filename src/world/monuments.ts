@@ -69,18 +69,44 @@ export interface Monuments {
  *
  * Static parts are merged per material so the entire epic skyline costs < 22 draw calls!
  */
+function makeStoneGrainTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const g = c.getContext('2d')!;
+  g.fillStyle = '#808080';
+  g.fillRect(0, 0, 256, 256);
+  // Subtle weathered stone mottling + horizontal masonry strata & vertical rain streaks!
+  for (let i = 0; i < 900; i++) {
+    const x = Math.random() * 256, y = Math.random() * 256;
+    const r = 2 + Math.random() * 14;
+    const v = 90 + Math.floor(Math.random() * 85);
+    g.fillStyle = `rgba(${v},${v},${v},0.16)`;
+    g.fillRect(x, y, r, 1 + Math.random() * 4);
+  }
+  for (let i = 0; i < 65; i++) {
+    const x = Math.random() * 256;
+    g.fillStyle = 'rgba(40,40,40,0.12)';
+    g.fillRect(x, 0, 1 + Math.random() * 2.5, 256);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(3, 3);
+  return tex;
+}
+
 export function buildMonuments(): Monuments {
   const group = new THREE.Group();
   group.name = 'monuments';
 
-  // ---- Shared Materials (dynamically re-themed on planet warp!) ----
-  const rockMat = new THREE.MeshStandardMaterial({ color: 0x5c6472, roughness: 0.92, flatShading: true });
-  const ivoryMat = new THREE.MeshStandardMaterial({ color: 0xe6dfd0, roughness: 0.82, flatShading: true });
-  const roofMat = new THREE.MeshStandardMaterial({ color: 0x2a5496, roughness: 0.55, metalness: 0.15, flatShading: true });
-  const goldMat = new THREE.MeshStandardMaterial({ color: 0xf0be54, emissive: 0x704810, emissiveIntensity: 0.4, roughness: 0.32, metalness: 0.72 });
-  const capGrassMat = new THREE.MeshStandardMaterial({ color: 0x54a846, roughness: 0.88, flatShading: true });
-  const crystalMat = new THREE.MeshStandardMaterial({ color: 0xa4f4ff, emissive: 0x38d0ff, emissiveIntensity: 2.6, roughness: 0.15, flatShading: true });
-  const aqueductMat = new THREE.MeshStandardMaterial({ color: 0x8e8a80, roughness: 0.92, flatShading: true });
+  // ---- Shared Materials with Procedural Stone/Gold Bump Micro-Detail (dynamically re-themed on planet warp!) ----
+  const grain = makeStoneGrainTexture();
+  const rockMat = new THREE.MeshStandardMaterial({ color: 0x5c6472, bumpMap: grain, bumpScale: 0.42, roughness: 0.90, flatShading: true });
+  const ivoryMat = new THREE.MeshStandardMaterial({ color: 0xe6dfd0, bumpMap: grain, bumpScale: 0.28, roughness: 0.78, flatShading: true });
+  const roofMat = new THREE.MeshStandardMaterial({ color: 0x2a5496, bumpMap: grain, bumpScale: 0.22, roughness: 0.46, metalness: 0.22, flatShading: true });
+  const goldMat = new THREE.MeshStandardMaterial({ color: 0xf0be54, emissive: 0x704810, emissiveIntensity: 0.35, bumpMap: grain, bumpScale: 0.16, roughness: 0.26, metalness: 0.82 });
+  const capGrassMat = new THREE.MeshStandardMaterial({ color: 0x54a846, bumpMap: grain, bumpScale: 0.3, roughness: 0.88, flatShading: true });
+  const crystalMat = new THREE.MeshStandardMaterial({ color: 0xa4f4ff, emissive: 0x38d0ff, emissiveIntensity: 2.6, roughness: 0.12, metalness: 0.2, flatShading: true });
+  const aqueductMat = new THREE.MeshStandardMaterial({ color: 0x8e8a80, bumpMap: grain, bumpScale: 0.45, roughness: 0.88, flatShading: true });
 
   const waterfallMat = new THREE.ShaderMaterial({
     vertexShader: WATERFALL_VERT,

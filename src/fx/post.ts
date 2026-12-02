@@ -20,6 +20,9 @@ const ImpactShader = {
     uSolarGlow: { value: 0 },
     uWarp: { value: 0 },
     uTime: { value: 0 },
+    uSunScreen: { value: new THREE.Vector2(0.5, 0.8) },
+    uSunVis: { value: 0 },
+    uWetLens: { value: 0.16 },
     uPixel: { value: new THREE.Vector2(1, 1) },
     uCentre: { value: new THREE.Vector2(0.5, 0.5) },
   },
@@ -29,13 +32,44 @@ const ImpactShader = {
   `,
   fragmentShader: /* glsl */ `
     uniform sampler2D tDiffuse;
-    uniform float uAberration, uZoom, uFlash, uVignette, uTimeSlow, uSolarGlow, uWarp, uTime;
+    uniform float uAberration, uZoom, uFlash, uVignette, uTimeSlow, uSolarGlow, uWarp, uTime, uSunVis, uWetLens;
     uniform vec3 uFlashColour;
-    uniform vec2 uCentre, uPixel;
+    uniform vec2 uCentre, uPixel, uSunScreen;
     uniform float uTravel;
     varying vec2 vUv;
+
+    // Procedural refractive water droplets beading & glistening on the camera lens!
+    vec3 lensDroplet(vec2 uv, vec2 center, float radius, float aspect, float seed) {
+      vec2 p = uv - center;
+      p.x *= aspect;
+      // Subtle organic teardrop elongation
+      p.y *= 0.86;
+      float r = length(p) / radius;
+      if (r >= 1.0) return vec3(0.0);
+      float dome = sqrt(max(0.0, 1.0 - r * r));
+      vec2 refractOff = p / max(0.001, radius) * dome * 0.022;
+      float spec = pow(max(0.0, dot(normalize(vec3(p / radius, dome)), normalize(vec3(-0.35, 0.55, 0.75)))), 18.0);
+      float rim = smoothstep(0.65, 0.96, r) * (1.0 - smoothstep(0.96, 1.0, r));
+      return vec3(refractOff, (spec * 0.85 + rim * 0.28) * (0.75 + 0.25 * sin(seed * 9.0)));
+    }
+
     void main() {
       vec2 uvBase = vUv;
+      float aspect = uPixel.y / max(1e-6, uPixel.x);
+      float dropHighlight = 0.0;
+      if (uWetLens > 0.01) {
+        vec2 dropOff = vec2(0.0);
+        // 6 delicate organic droplets near lens periphery (never obscuring center aim!)
+        vec3 d0 = lensDroplet(uvBase, vec2(0.14, 0.78 - fract(uTime * 0.012) * 0.08), 0.022, aspect, 1.1);
+        vec3 d1 = lensDroplet(uvBase, vec2(0.86, 0.72 - fract(uTime * 0.009 + 0.3) * 0.09), 0.026, aspect, 2.3);
+        vec3 d2 = lensDroplet(uvBase, vec2(0.22, 0.24 - fract(uTime * 0.011 + 0.6) * 0.06), 0.018, aspect, 3.7);
+        vec3 d3 = lensDroplet(uvBase, vec2(0.79, 0.28 - fract(uTime * 0.014 + 0.1) * 0.07), 0.020, aspect, 4.9);
+        vec3 d4 = lensDroplet(uvBase, vec2(0.09, 0.46 - fract(uTime * 0.008 + 0.5) * 0.05), 0.016, aspect, 6.2);
+        vec3 d5 = lensDroplet(uvBase, vec2(0.91, 0.51 - fract(uTime * 0.010 + 0.8) * 0.06), 0.017, aspect, 7.4);
+        dropOff = (d0.xy + d1.xy + d2.xy + d3.xy + d4.xy + d5.xy) * uWetLens;
+        dropHighlight = (d0.z + d1.z + d2.z + d3.z + d4.z + d5.z) * uWetLens;
+        uvBase = clamp(uvBase + dropOff, vec2(0.002), vec2(0.998));
+      }
       // Relativistic Black Hole swirl distortion while warping through a portal!
       if (uWarp > 0.001) {
         vec2 p = vUv - uCentre;
@@ -114,6 +148,20 @@ const ImpactShader = {
         vec3 cosmic = mix(vec3(0.45, 0.18, 0.95), vec3(0.25, 0.85, 1.15), streaks);
         col += cosmic * edge * uWarp * 0.95;
         col = mix(col, vec3(0.08, 0.02, 0.18), smoothstep(0.45, 0.95, uWarp) * 0.6);
+      }
+      // Volumetric sunlit crepuscular god-rays + warm anamorphic lens glow when looking toward the sun!
+      if (uSunVis > 0.01) {
+        vec2 toSun = uvBase - uSunScreen;
+        float sunDist = length(toSun * vec2(aspect, 1.0));
+        float ang = atan(toSun.y, toSun.x);
+        float shafts = 0.55 + 0.45 * sin(ang * 9.0 + uTime * 0.25) * cos(ang * 15.0 - uTime * 0.18);
+        float rays = exp(-sunDist * 2.4) * (0.20 + shafts * 0.16) * uSunVis;
+        float flare = exp(-abs(toSun.y) * 28.0) * exp(-abs(toSun.x) * 2.2) * 0.10 * uSunVis;
+        col += vec3(1.15, 0.92, 0.62) * (rays + flare);
+      }
+      // Subtle specular sparkle on glistening camera lens water droplets!
+      if (dropHighlight > 0.001) {
+        col += vec3(0.92, 0.98, 1.05) * dropHighlight * 0.85;
       }
       col *= 1.0 - (uVignette + uTimeSlow * 0.16 + uWarp * 0.25) * edge;
       col += uFlashColour * uFlash;

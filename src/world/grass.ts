@@ -146,8 +146,8 @@ const VERT = /* glsl */ `
 
     vec3 wp = vec3(world.x + p.x, hd.r + p.y - 0.04, world.y + p.z);
     vWorld = wp;
-    // Ambient occlusion: dark where the meadow is dense, at the roots.
-    vParams = vec4(h, xSide, field, mix(0.48, 1.0, h) * (1.0 + 0.13 * gust * h));
+    // Ambient occlusion: rich organic depth at the roots, sunlit brightness at the tips.
+    vParams = vec4(h, xSide, field, mix(0.36, 1.04, h) * (1.0 + 0.16 * gust * h));
     vUv = uv;
     vec4 worldPosition = vec4(wp, 1.0);
     vec4 mvPosition = viewMatrix * worldPosition;
@@ -190,9 +190,13 @@ const LIGHTING = /* glsl */ `
     vec3 amb = mix(uGroundColour, uSkyColour, n.y * 0.5 + 0.5);
     float back = clamp((dot(viewDir, -uSunDir) + 0.5) / 1.5, 0.0, 1.0);
     vec3 lit = albedo * (amb + uSunColour * ndl * shadow);
-    lit += albedo * uSunColour * back * back * translucency * shadow;
+    // Warm sunlit subsurface translucency when light passes through the blade!
+    lit += albedo * uSunColour * back * back * (translucency * 1.45) * shadow;
+    // Crisp morning dewdrop specular glint along the curved grass blades!
     vec3 hv = normalize(uSunDir + viewDir);
-    lit += uSunColour * pow(max(dot(n, hv), 0.0), 20.0) * 0.023 * shadow * clamp(vParams.x, 0.0, 1.0);
+    float specBroad = pow(max(dot(n, hv), 0.0), 22.0) * 0.055;
+    float dewGlint = pow(max(dot(n, hv), 0.0), 64.0) * 0.24 * smoothstep(0.45, 1.0, vParams.x);
+    lit += uSunColour * (specBroad + dewGlint) * shadow * clamp(vParams.x, 0.0, 1.0);
     return lit;
   }
 `;

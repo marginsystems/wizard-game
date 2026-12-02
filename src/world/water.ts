@@ -62,19 +62,20 @@ const FRAG = /* glsl */ `
     float shallow = smoothstep(0.24, 0.82, across);
     vec3 col = mix(uDeep, uShallow, shallow);
     col *= 0.85 + 0.3 * h;
-    // Sky reflection at grazing angles.
-    float fres = pow(1.0 - max(dot(n, viewDir), 0.0), 4.0);
-    col = mix(col, uSky, clamp(fres * 0.62 + 0.07, 0.0, 1.0));
-    // Sun glints.
+    // Physical Fresnel sky reflection at grazing angles.
+    float fres = pow(1.0 - max(dot(n, viewDir), 0.0), 3.6);
+    col = mix(col, uSky, clamp(fres * 0.78 + 0.09, 0.0, 1.0));
+    // Crisp sparkling sun glints + broad liquid water sheen!
     vec3 r = reflect(-uSunDir, n);
-    float glint = pow(max(dot(r, viewDir), 0.0), 180.0);
-    col += uSunColour * glint * 1.6;
-    // Streaks of light along the current.
-    float streak = smoothstep(0.72, 0.9, wn(vec2(vUv.x * 6.0, vUv.y * 0.25 - uTime * 1.1)));
-    col += vec3(0.35, 0.60, 0.69) * streak * smoothstep(0.18, 0.96, crest) * 0.19;
-    // Foam where the water meets the bank.
-    float foam = smoothstep(0.7, 0.95, across + (h - 0.5) * 0.35);
-    col = mix(col, uFoam, foam * smoothstep(0.43, 0.73, h) * 0.68);
+    float glintSharp = pow(max(dot(r, viewDir), 0.0), 240.0) * 2.5;
+    float glintSoft = pow(max(dot(r, viewDir), 0.0), 36.0) * 0.34;
+    col += uSunColour * (glintSharp + glintSoft);
+    // Shimmering caustic light ribbons along the current.
+    float streak = smoothstep(0.68, 0.90, wn(vec2(vUv.x * 6.5, vUv.y * 0.28 - uTime * 1.15)));
+    col += vec3(0.42, 0.72, 0.84) * streak * smoothstep(0.15, 0.95, crest) * 0.26;
+    // Delicate bubbly foam where the water laps against the pebble bank.
+    float foam = smoothstep(0.68, 0.95, across + (h - 0.5) * 0.38);
+    col = mix(col, uFoam, foam * smoothstep(0.40, 0.72, h) * 0.76);
     float alpha = mix(0.9, 0.53, shallow) * (1.0 - smoothstep(0.90, 1.0, across));
     gl_FragColor = vec4(col, alpha);
     #include <tonemapping_fragment>

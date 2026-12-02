@@ -101,6 +101,7 @@ export class Effects {
   private slowMoTarget = 0;
   private slowMo = 0;
   private motionBlur = 0.14;
+  private wetLensAmt = 0.22;
   private solarGlowTarget = 0;
   private solarGlow = 0;
   private warpTarget = 0;
@@ -156,6 +157,9 @@ export class Effects {
     this.fogBlend = Math.min(0.75, Math.max(this.fogBlend, blend));
     this.fogTint.set(colour);
   }
+
+  /** Splash glistening refractive water droplets onto the camera lens (slowly beads & dries). */
+  splashLens(amount = 0.9): void { this.wetLensAmt = Math.min(1.0, Math.max(this.wetLensAmt, amount)); }
 
   /** Relativistic Black Hole portal warp tunnel strength (0..1). */
   setWarp(amount: number): void { this.warpTarget = Math.max(0, Math.min(1, amount)); }
@@ -367,6 +371,9 @@ export class Effects {
     this.zoom = Math.max(0, this.zoom - realDt * 3.0);
     this.aberration = Math.max(0, this.aberration - realDt * 3.2);
     this.screenFlash = Math.max(0, this.screenFlash - realDt * 3.8);
+    // Slowly dry camera lens droplets back down to a whisper-subtle morning mist sheen (0.14).
+    this.wetLensAmt += (0.14 - this.wetLensAmt) * (1 - Math.exp(-realDt * 0.45));
+
     const u = this.post.impact.uniforms;
     u['uZoom']!.value = this.zoom;
     u['uAberration']!.value = this.aberration;
@@ -376,6 +383,7 @@ export class Effects {
     u['uSolarGlow']!.value = this.solarGlow;
     u['uWarp']!.value = this.warp;
     u['uTime']!.value = this.elapsed;
+    u['uWetLens']!.value = this.wetLensAmt;
 
     for (const f of this.flashes) {
       if (f.t >= f.life) { f.light.intensity = 0; continue; }

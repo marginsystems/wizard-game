@@ -1293,6 +1293,7 @@ export class Spells {
     const info = streamInfo(at.x, at.z);
     if (info.d > STREAM_HALF_WIDTH + radius * 0.55) return;
     this.sfx.splash(Math.min(1.3, 0.6 + radius * 0.06), at);
+    this.fx.splashLens(0.92);
     const waterY = heightAt(at.x, at.z) + 0.3;
     const count = Math.min(55, Math.round(22 + radius * 2.5));
     for (let i = 0; i < count; i++) {
