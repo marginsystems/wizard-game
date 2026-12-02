@@ -63,14 +63,14 @@ const ZENITH_CHARGE_SEC = 1.45;
 /** Minimum charge required before releasing Peace sign launches Zenith. */
 const ZENITH_MIN_RELEASE = 0.28;
 /** Seconds of holding Thumbs-Up steadily to tear open a Black Hole (zero blurry flick needed!). */
-const BLACKHOLE_HOLD_SEC = 0.62;
+const BLACKHOLE_HOLD_SEC = 0.45;
 
 export const THRESHOLDS = {
-  flickSpeed: 5.4,
-  slamSpeed: 5.8,
-  pushGrowth: 2.1,
+  flickSpeed: 5.0,
+  slamSpeed: 5.4,
+  pushGrowth: 1.45,
   rearmSpeed: 2.6,
-  cooldownMs: 420,
+  cooldownMs: 390,
   windowMs: 110,
 };
 
@@ -152,11 +152,11 @@ export function classifyPose(w: P3[]): Pose {
   if (pinchRatio(w) < PINCH_ON && (middle || ring)) return 'pinch';
   if (count >= 4) return 'open';
   if (count === 0) {
-    // Thumbs-up (thumb straight & raised high above curled index knuckle) -> Black Hole!
+    // Thumbs-up (thumb straight & raised above curled index knuckle) -> Black Hole!
     const palm = Math.max(0.02, d3(w[0]!, w[9]!));
     const thumbReach = d3(w[4]!, w[5]!) / palm;
     const thumbStraight = straightness(w[1]!, w[2]!, w[4]!);
-    if (thumbReach > 0.78 && thumbStraight > 0.65 && w[4]!.y < w[2]!.y - palm * 0.35) return 'thumb';
+    if (thumbReach > 0.64 && thumbStraight > 0.58 && w[4]!.y < w[2]!.y - palm * 0.24) return 'thumb';
     return 'fist';
   }
   if (index && pinky && middleCurled && ringCurled) return 'horns';
@@ -376,9 +376,9 @@ export class GestureRecognizer {
     if (held === 'fist' && vy > THRESHOLDS.slamSpeed && vy > Math.abs(vx) * 0.85) {
       return fire('meteor', (vy - THRESHOLDS.slamSpeed) / 9);
     }
-    // Open palm held & pushed directly forward -> Force Push
-    if (held === 'open' && growth > THRESHOLDS.pushGrowth && speed < 6.4) {
-      return fire('push', (growth - THRESHOLDS.pushGrowth) / 3.2);
+    // Open palm held & pushed forward -> Force Push (generous lateral tolerance so natural forward shoves never fail!)
+    if (held === 'open' && growth > THRESHOLDS.pushGrowth && speed < 11.5) {
+      return fire('push', (growth - THRESHOLDS.pushGrowth) / 2.6);
     }
     // Index finger point held & flicked/pushed -> Fireball
     if (held === 'point' && (speed > THRESHOLDS.flickSpeed || growth > THRESHOLDS.pushGrowth * 0.82)) {

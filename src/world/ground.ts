@@ -1,22 +1,24 @@
 import * as THREE from 'three';
 import { RAPIER, type Physics } from '../physics.ts';
 import { TERRAIN_SEGMENTS, TERRAIN_SIZE, syncTexture, type Terrain } from './terrain.ts';
-import { type Crater, craterDelta, craters } from './crater-field.ts';
+import { type Crater, type SlashGash, craterDelta, craters, distToSlash, slashes } from './crater-field.ts';
 
 /**
  * The ground as something spells can dig into. The physics collider is split
- * into tiles so a crater only rebuilds the few tiles it touches; the render
- * mesh, its colours and the grass field are updated in place. R puts it back.
+ * into tiles so a crater or Cleave trench only rebuilds the few tiles it touches;
+ * the render mesh, its colours and the grass field are updated in place. R puts it back.
  */
 
 const TILE = 20;
 const MAX_CRATERS = 10;
+const MAX_SLASHES = 10;
 const HALF = TERRAIN_SIZE / 2;
 const STEP = TERRAIN_SIZE / TERRAIN_SEGMENTS;
 const RES = TERRAIN_SEGMENTS + 1;
 
 const scorched = new THREE.Color().setRGB(0.1, 0.075, 0.06, THREE.SRGBColorSpace);
 const ember = new THREE.Color().setRGB(0.55, 0.16, 0.04, THREE.SRGBColorSpace);
+const arcaneCleft = new THREE.Color().setRGB(0.28, 0.88, 1.35, THREE.SRGBColorSpace);
 const dirt = new THREE.Color().setRGB(0.4, 0.29, 0.19, THREE.SRGBColorSpace);
 
 export class Ground {
@@ -86,9 +88,27 @@ export class Ground {
     this.finish(...this.apply(c));
   }
 
-  /** Fill every crater back in. */
+  /** Carve an earth-rending Cleave trench directly through the ground along segment A->B! */
+  addSlash(ax: number, az: number, bx: number, bz: number, width = 1.9, depth = 1.85): void {
+    const s: SlashGash = { ax, az, bx, bz, width, depth };
+    if (slashes.length >= MAX_SLASHES) {
+      const keepC = craters.slice();
+      const keepS = slashes.slice(1);
+      this.restore();
+      for (const k of keepC) { craters.push(k); this.apply(k); }
+      for (const k of keepS) { slashes.push(k); this.applySlash(k); }
+      slashes.push(s);
+      this.applySlash(s);
+      this.finish(0, 0, TERRAIN_SEGMENTS, TERRAIN_SEGMENTS);
+      return;
+    }
+    slashes.push(s);
+    this.finish(...this.applySlash(s));
+  }
+
+  /** Fill every crater and Cleave trench back in. */
   reset(): void {
-    if (craters.length === 0) return;
+    if (craters.length === 0 && slashes.length === 0) return;
     this.restore();
     this.finish(0, 0, TERRAIN_SEGMENTS, TERRAIN_SEGMENTS);
   }
@@ -96,10 +116,46 @@ export class Ground {
   /** Back to the layout ground (heights, colours, grass), without finishing. */
   private restore(): void {
     craters.length = 0;
+    slashes.length = 0;
     for (let i = 0; i < this.pos.count; i++) this.pos.setY(i, this.baseY[i]!);
     (this.colour.array as Float32Array).set(this.baseColour);
     (this.far.array as Float32Array).set(this.baseFar);
     this.terrain.field.set(this.baseField);
+  }
+
+  private applySlash(s: SlashGash): [number, number, number, number] {
+    const pad = s.width * 2.5;
+    const x0 = Math.min(s.ax, s.bx) - pad, x1 = Math.max(s.ax, s.bx) + pad;
+    const z0 = Math.min(s.az, s.bz) - pad, z1 = Math.max(s.az, s.bz) + pad;
+    const i0 = Math.max(0, Math.floor((x0 + HALF) / STEP)), i1 = Math.min(TERRAIN_SEGMENTS, Math.ceil((x1 + HALF) / STEP));
+    const j0 = Math.max(0, Math.floor((z0 + HALF) / STEP)), j1 = Math.min(TERRAIN_SEGMENTS, Math.ceil((z1 + HALF) / STEP));
+    const col = this.colour.array as Float32Array;
+    const far = this.far.array as Float32Array;
+    const field = this.terrain.field;
+    const tmp = new THREE.Color();
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const v = j * RES + i;
+      const x = this.pos.getX(v), z = this.pos.getZ(v);
+      const y = this.baseY[v]! + craterDelta(x, z);
+      this.pos.setY(v, y);
+      field[v * 2] = y;
+      const { dist, t } = distToSlash(x, z, s);
+      const taper = Math.sin(t * Math.PI);
+      const d = dist / Math.max(0.25, s.width * (0.45 + 0.55 * Math.sqrt(taper)));
+      if (d < 1.9 && taper > 0.02) {
+        const rimDirt = Math.exp(-(((d - 1.1) / 0.42) ** 2)) * taper;
+        for (const arr of [col, far]) {
+          tmp.setRGB(arr[v * 3]!, arr[v * 3 + 1]!, arr[v * 3 + 2]!);
+          tmp.lerp(dirt, rimDirt * 0.9);
+          if (d < 1.05) tmp.lerp(scorched, Math.min(1, (1.05 - d) * 2.2) * 0.88 * taper);
+          if (d < 0.45) tmp.lerp(arcaneCleft, (0.45 - d) * 1.45 * taper);
+          arr[v * 3] = tmp.r; arr[v * 3 + 1] = tmp.g; arr[v * 3 + 2] = tmp.b;
+        }
+        if (d < 1.15) field[v * 2 + 1] = 0;
+        else if (d < 1.7) field[v * 2 + 1] = Math.min(field[v * 2 + 1]!, (d - 1.15) / 0.55);
+      }
+    }
+    return [i0, j0, i1, j1];
   }
 
   /** Dig one crater into the arrays (no finish); returns the grid range it touched. */
@@ -140,8 +196,23 @@ export class Ground {
     this.pos.needsUpdate = true;
     this.colour.needsUpdate = true;
     this.far.needsUpdate = true;
-    geo.computeVertexNormals();
-    geo.computeBoundingSphere();
+    // Fast local normal recompute over ONLY the touched vertices (avoids 80ms full-terrain stall on Cleave/Meteor!)
+    const nor = geo.getAttribute('normal') as THREE.BufferAttribute | undefined;
+    if (nor && (i1 - i0 < TERRAIN_SEGMENTS || j1 - j0 < TERRAIN_SEGMENTS)) {
+      const ni0 = Math.max(1, i0 - 1), ni1 = Math.min(TERRAIN_SEGMENTS - 1, i1 + 1);
+      const nj0 = Math.max(1, j0 - 1), nj1 = Math.min(TERRAIN_SEGMENTS - 1, j1 + 1);
+      const inv2Step = 1 / (2 * STEP);
+      for (let j = nj0; j <= nj1; j++) for (let i = ni0; i <= ni1; i++) {
+        const v = j * RES + i;
+        const dhx = (this.pos.getY(v + 1) - this.pos.getY(v - 1)) * inv2Step;
+        const dhz = (this.pos.getY(v + RES) - this.pos.getY(v - RES)) * inv2Step;
+        const len = Math.hypot(-dhx, 1, -dhz);
+        nor.setXYZ(v, -dhx / len, 1 / len, -dhz / len);
+      }
+      nor.needsUpdate = true;
+    } else {
+      geo.computeVertexNormals();
+    }
     syncTexture(this.terrain.field, this.terrain.heightTexture);
     const t0i = Math.floor(Math.max(0, i0 - 1) / TILE), t1i = Math.floor(Math.min(TERRAIN_SEGMENTS - 1, i1) / TILE);
     const t0j = Math.floor(Math.max(0, j0 - 1) / TILE), t1j = Math.floor(Math.min(TERRAIN_SEGMENTS - 1, j1) / TILE);

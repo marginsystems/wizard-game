@@ -2,10 +2,11 @@ import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { AfterimagePass } from 'three/addons/postprocessing/AfterimagePass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
-/** Bloom, then an impact pass: chromatic split, radial zoom blur, flash and vignette. */
+/** Bloom + Temporal Frame Blending + FXAA Anti-Aliasing + Impact/Slow-Mo/Warp shader. */
 const ImpactShader = {
   uniforms: {
     tDiffuse: { value: null as THREE.Texture | null },
@@ -63,7 +64,25 @@ const ImpactShader = {
         }
         col /= float(N);
       } else {
-        col = texture2D(tDiffuse, uvBase).rgb;
+        // Fast single-pass FXAA anti-aliasing (wipes out jagged edges with zero extra render pass!)
+        vec3 rgbM  = texture2D(tDiffuse, uvBase).rgb;
+        vec3 rgbNW = texture2D(tDiffuse, uvBase + vec2(-1.0, -1.0) * uPixel).rgb;
+        vec3 rgbNE = texture2D(tDiffuse, uvBase + vec2( 1.0, -1.0) * uPixel).rgb;
+        vec3 rgbSW = texture2D(tDiffuse, uvBase + vec2(-1.0,  1.0) * uPixel).rgb;
+        vec3 rgbSE = texture2D(tDiffuse, uvBase + vec2( 1.0,  1.0) * uPixel).rgb;
+        const vec3 L = vec3(0.299, 0.587, 0.114);
+        float lM  = dot(rgbM,  L);
+        float lNW = dot(rgbNW, L), lNE = dot(rgbNE, L), lSW = dot(rgbSW, L), lSE = dot(rgbSE, L);
+        float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
+        float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
+        vec2 dir = vec2(-((lNW + lNE) - (lSW + lSE)), (lNW + lSW) - (lNE + lSE));
+        float dirReduce = max((lNW + lNE + lSW + lSE) * 0.03125, 0.0078125);
+        float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
+        dir = clamp(dir * rcpDirMin, vec2(-5.0), vec2(5.0)) * uPixel;
+        vec3 rgbA = 0.5 * (texture2D(tDiffuse, uvBase + dir * (1.0 / 3.0 - 0.5)).rgb + texture2D(tDiffuse, uvBase + dir * (2.0 / 3.0 - 0.5)).rgb);
+        vec3 rgbB = rgbA * 0.5 + 0.25 * (texture2D(tDiffuse, uvBase + dir * -0.5).rgb + texture2D(tDiffuse, uvBase + dir * 0.5).rgb);
+        float lB = dot(rgbB, L);
+        col = (lB < lMin || lB > lMax) ? rgbA : rgbB;
       }
       // Travel softening applies on top of either branch so it does not pop off during impacts.
       if (edge * uTravel > 0.01) {
@@ -107,6 +126,7 @@ export interface Post {
   composer: EffectComposer;
   impact: ShaderPass;
   bloom: UnrealBloomPass;
+  afterimage: AfterimagePass;
   resize(w: number, h: number): void;
 }
 
@@ -115,8 +135,10 @@ export function createPost(renderer: THREE.WebGLRenderer, scene: THREE.Scene, ca
   const target = new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType });
   const composer = new EffectComposer(renderer, target);
   composer.addPass(new RenderPass(scene, camera));
-  const bloom = new UnrealBloomPass(new THREE.Vector2(size.x, size.y), 0.48, 0.78, 0.80);
+  const bloom = new UnrealBloomPass(new THREE.Vector2(size.x, size.y), 0.56, 0.85, 0.76);
   composer.addPass(bloom);
+  const afterimage = new AfterimagePass(0.14);
+  composer.addPass(afterimage);
   const impact = new ShaderPass(ImpactShader);
   impact.uniforms['uPixel']!.value.set(1 / size.x, 1 / size.y);
   composer.addPass(impact);
@@ -125,6 +147,7 @@ export function createPost(renderer: THREE.WebGLRenderer, scene: THREE.Scene, ca
     composer,
     impact,
     bloom,
+    afterimage,
     resize(w, h) {
       composer.setPixelRatio(renderer.getPixelRatio());
       composer.setSize(w, h);

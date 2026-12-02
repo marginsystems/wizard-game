@@ -96,8 +96,11 @@ export class Effects {
   private sr = new Spring(0, 145, 16);
   private fovSpring = new Spring(0, 130, 15);
   private hitstop = 0;
+  private bulletTimer = 0;
+  private bulletScale = 0.38;
   private slowMoTarget = 0;
   private slowMo = 0;
+  private motionBlur = 0.14;
   private solarGlowTarget = 0;
   private solarGlow = 0;
   private warpTarget = 0;
@@ -157,7 +160,13 @@ export class Effects {
   /** Relativistic Black Hole portal warp tunnel strength (0..1). */
   setWarp(amount: number): void { this.warpTarget = Math.max(0, Math.min(1, amount)); }
 
-  freeze(seconds: number): void { this.hitstop = Math.max(this.hitstop, seconds * 0.5); }
+  freeze(seconds: number): void { this.hitstop = Math.max(this.hitstop, seconds * 0.45); }
+
+  /** Smooth cinematic bullet-time glide (great for Cleave slices & heavy impacts — makes physics feel ultra-smooth!). */
+  bulletTime(seconds: number, scale = 0.36): void {
+    this.bulletTimer = Math.max(this.bulletTimer, seconds);
+    this.bulletScale = Math.min(this.bulletScale, scale);
+  }
 
   /** Smooth time dilation (0 = normal, 1 = precision Cleave slow-mo). */
   setSlowMo(amount: number): void { this.slowMoTarget = Math.max(0, Math.min(1, amount)); }
@@ -165,11 +174,12 @@ export class Effects {
   /** Warm golden screen-edge radiance while charging Zenith. */
   setSolarGlow(amount: number): void { this.solarGlowTarget = Math.max(0, Math.min(1, amount)); }
 
-  /** Game time scale: slows smoothly for Cleave precision aiming or briefly on heavy impacts. */
+  /** Game time scale: slows smoothly for Cleave precision aiming, bullet-time slices, or heavy impacts. */
   timeScale(): number {
-    const hitScale = this.hitstop > 0 ? 0.28 : 1;
-    const slowScale = 1 - this.slowMo * 0.84; // down to 0.16x while aiming Cleave!
-    return Math.min(hitScale, slowScale);
+    const hitScale = this.hitstop > 0 ? 0.32 : 1;
+    const bullet = this.bulletTimer > 0 ? this.bulletScale : 1;
+    const slowScale = 1 - this.slowMo * 0.82; // down to 0.18x while aiming Cleave!
+    return Math.min(hitScale, bullet, slowScale);
   }
 
   punch(zoom: number, aberration: number, flash = 0, fov = 0, colour?: THREE.ColorRepresentation): void {
@@ -324,11 +334,23 @@ export class Effects {
   update(realDt: number, dt: number, camera: THREE.Camera): void {
     this.elapsed += realDt;
     this.hitstop = Math.max(0, this.hitstop - realDt);
+    if (this.bulletTimer > 0) {
+      this.bulletTimer = Math.max(0, this.bulletTimer - realDt);
+      if (this.bulletTimer === 0) this.bulletScale = 0.42;
+    }
     this.slowMo += (this.slowMoTarget - this.slowMo) * (1 - Math.exp(-realDt * (this.slowMoTarget > this.slowMo ? 14 : 18)));
     this.solarGlow += (this.solarGlowTarget - this.solarGlow) * (1 - Math.exp(-realDt * 8));
     this.warp += (this.warpTarget - this.warp) * (1 - Math.exp(-realDt * (this.warpTarget > this.warp ? 10 : 5.5)));
     this.glow.update(dt);
     this.smoke.update(dt);
+
+    // Dynamic GPU temporal frame-blending / motion blur: silky smooth during slow-mo, Cleave slices & warps!
+    const wantBlur = Math.min(
+      0.64,
+      0.10 + this.slowMo * 0.34 + (this.bulletTimer > 0 ? 0.40 : 0) + this.zoom * 0.28 + this.warp * 0.48,
+    );
+    this.motionBlur += (wantBlur - this.motionBlur) * (1 - Math.exp(-realDt * 12));
+    (this.post.afterimage.uniforms['damp'] as THREE.IUniform<number>).value = this.motionBlur;
 
     // Silky iOS-27 spring camera recoil (fluid elastic settle, gently clamped — never nauseating!)
     const ox = Math.max(-0.075, Math.min(0.075, this.sx.update(realDt)));

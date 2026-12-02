@@ -197,19 +197,19 @@ export function setupSky(scene: THREE.Scene, renderer: THREE.WebGLRenderer): Lig
 
   scene.fog = new THREE.FogExp2(HAZE.clone(), 0.0052);
 
-  const hemi = new THREE.HemisphereLight(lin(0.72, 0.85, 1), lin(0.41, 0.49, 0.34), 1.9);
+  const hemi = new THREE.HemisphereLight(lin(0.70, 0.84, 1), lin(0.36, 0.44, 0.30), 1.50);
   scene.add(hemi);
 
-  const sun = new THREE.DirectionalLight(lin(1, 0.94, 0.81), 3.05);
+  const sun = new THREE.DirectionalLight(lin(1, 0.93, 0.78), 3.35);
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
   const cam = sun.shadow.camera;
   cam.left = -68; cam.right = 68; cam.top = 68; cam.bottom = -68; cam.near = 1; cam.far = 300;
   cam.updateProjectionMatrix();
-  sun.shadow.bias = -0.0006;
-  sun.shadow.normalBias = 0.05;
-  sun.shadow.radius = 2;
-  sun.shadow.intensity = 0.75;
+  sun.shadow.bias = -0.0005;
+  sun.shadow.normalBias = 0.04;
+  sun.shadow.radius = 2.5;
+  sun.shadow.intensity = 0.92;
   scene.add(sun, sun.target);
 
   // Giant ringed cosmic gas planet looming in the sky when on Crimson Ares or Aetheria Prime!
@@ -242,7 +242,7 @@ export function setupSky(scene: THREE.Scene, renderer: THREE.WebGLRenderer): Lig
   const MOODS: Record<SkyMood | 'mars' | 'aether', SkyCfg> = {
     meadow: {
       zenith: ZENITH, mid: MID, haze: HAZE, sunTint: new THREE.Color(1.0, 0.88, 0.62), mtnTint: new THREE.Color(1, 1, 1),
-      sunCol: lin(1, 0.94, 0.81), sunInt: 3.05, hemiSky: lin(0.72, 0.85, 1), hemiGround: lin(0.41, 0.49, 0.34), hemiInt: 1.9,
+      sunCol: lin(1, 0.93, 0.78), sunInt: 3.35, hemiSky: lin(0.70, 0.84, 1), hemiGround: lin(0.36, 0.44, 0.30), hemiInt: 1.50,
       sunElev: 36, sunAz: -62, stars: 0, cloudBright: 1.0, fogDensity: 0.0052,
     },
     sunset: {

@@ -196,6 +196,8 @@ function arcGeometry(inner: number, outer: number, sweep: number, segments = 40)
 export class Spells {
   /** Digs a crater into the ground (set by the game). */
   onCrater: ((x: number, z: number, r: number, depth: number) => void) | null = null;
+  /** Carves an earth-rending Cleave trench directly through the ground along segment A->B. */
+  onSlash: ((ax: number, az: number, bx: number, bz: number, width: number, depth: number) => void) | null = null;
   /** Fired when the player pushes Force Push through a Black Hole or walks into it -> warp to another planet! */
   onBlackHoleWarp: ((pos: THREE.Vector3, swallowed: number) => void) | null = null;
   private active: Active[] = [];
@@ -318,7 +320,7 @@ export class Spells {
   /** If the player walks or jumps right into an open Black Hole, warp them through to another planet! */
   checkHoleWalkIn(playerPos: THREE.Vector3): void {
     if (!this.activeHole) return;
-    if (playerPos.distanceTo(this.activeHole.pos) < 3.4) {
+    if (playerPos.distanceTo(this.activeHole.pos) < 4.2) {
       this.activeHole.triggerWarp();
     }
   }
@@ -370,6 +372,86 @@ export class Spells {
     this.sfx.shimmer(660, 0.08, 0.5);
     this.fx.shake(0.22);
     this.fx.punch(0.25, 0.6, 0, 0.12);
+    // Smooth cinematic bullet-time glide + motion-blur frame blending as Cleave tears through matter!
+    this.fx.bulletTime(0.42, 0.38);
+
+    // ---- Earth-Rending Ground Cleave: pierce straight through the earth beneath the slash! ----
+    let groundCarved = false;
+    const flatFwd = fwd.clone().setY(0);
+    if (flatFwd.lengthSq() > 1e-4) flatFwd.normalize();
+    else flatFwd.set(0, 0, -1);
+    const carveEarth = (): void => {
+      if (groundCarved) return;
+      groundCarved = true;
+      // Start 4m ahead of the caster and rip a 24m+ glowing trench along the blade's trajectory!
+      const ax = eye.x + flatFwd.x * 4.0, az = eye.z + flatFwd.z * 4.0;
+      const len = 24 * power;
+      const bx = ax + flatFwd.x * len, bz = az + flatFwd.z * len;
+      this.onSlash?.(ax, az, bx, bz, 1.85 * power, 1.75 * power);
+      this.fx.fogBurst(0.006, 0x72ccff, 0.36);
+      this.sfx.boom(0.75, new THREE.Vector3((ax + bx) * 0.5, heightAt((ax + bx) * 0.5, (az + bz) * 0.5), (az + bz) * 0.5));
+      // Erupt dirt clods, dust plumes & glowing arcane fissure sparks along the whole ground gash!
+      const steps = 11;
+      const side = new THREE.Vector3(-flatFwd.z, 0, flatFwd.x);
+      for (let i = 0; i <= steps; i++) {
+        const u = i / steps;
+        const gx = ax + (bx - ax) * u;
+        const gz = az + (bz - az) * u;
+        const gy = heightAt(gx, gz);
+        const gp = new THREE.Vector3(gx, gy + 0.35, gz);
+        this.fx.chips(gp, i % 2 ? new THREE.Color(0.32, 0.23, 0.16) : new THREE.Color(0.48, 0.45, 0.40), 3, 11);
+        this.fx.sparks(gp, new THREE.Color(1.0, 2.8, 5.2), 5, 8, 0.28, 5);
+        if (i % 2 === 0) {
+          this.fx.smoke.spawn({
+            pos: gp,
+            vel: side.clone().multiplyScalar((i % 4 === 0 ? 1 : -1) * 2.5).add(new THREE.Vector3(0, 2.8, 0)),
+            life: 1.15, size: 0.75, sizeEnd: 2.1,
+            colour: new THREE.Color(0.56, 0.48, 0.38), alpha: 0.42, gravity: -0.3, drag: 1.8,
+          });
+        }
+      }
+      // Glowing cyan arcane cleft ribbon lingering in the carved earth trench!
+      const midX = (ax + bx) * 0.5, midZ = (az + bz) * 0.5;
+      const gMat = new THREE.ShaderMaterial({
+        vertexShader: SLASH_VERT,
+        fragmentShader: /* glsl */ `
+          uniform float uAlpha;
+          varying vec2 vUv;
+          void main() {
+            float across = 1.0 - abs(vUv.y - 0.5) * 2.0;
+            float along = sin(vUv.x * 3.14159265);
+            float core = pow(max(0.0, across), 3.0) * along;
+            vec3 c = mix(vec3(0.45, 1.8, 3.8), vec3(3.2, 3.6, 4.2), core);
+            gl_FragColor = vec4(c, pow(max(0.0, across), 1.4) * along * uAlpha);
+          }`,
+        uniforms: { uAlpha: { value: 1 } },
+        transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+      });
+      const gGeo = new THREE.PlaneGeometry(len, 1.9 * power, 16, 1);
+      gGeo.rotateX(-Math.PI / 2);
+      const yaw = Math.atan2(bx - ax, bz - az) - Math.PI / 2;
+      gGeo.rotateY(yaw);
+      const posAttr = gGeo.attributes['position'] as THREE.BufferAttribute;
+      for (let i = 0; i < posAttr.count; i++) {
+        const wx = midX + posAttr.getX(i), wz = midZ + posAttr.getZ(i);
+        posAttr.setY(i, heightAt(wx, wz) + 0.18);
+      }
+      posAttr.needsUpdate = true;
+      const gMesh = new THREE.Mesh(gGeo, gMat);
+      gMesh.position.set(midX, 0, midZ);
+      gMesh.renderOrder = 11;
+      this.scene.add(gMesh);
+      let gt = 0;
+      this.active.push({
+        update: (dt2) => {
+          gt += dt2;
+          const fade = Math.max(0, 1 - gt / 3.4);
+          gMat.uniforms['uAlpha']!.value = fade * fade;
+          if (gt >= 3.4) { this.scene.remove(gMesh); gGeo.dispose(); gMat.dispose(); return false; }
+          return true;
+        },
+      });
+    };
 
     const hit = new Set<Prop>();
     const done = new Set<number>();
@@ -398,10 +480,14 @@ export class Spells {
           this.fx.glow.spawn({ pos: p, vel: fwd.clone().multiplyScalar(6).add(randomInSphere(new THREE.Vector3(), 2)), life: 0.35, size: 0.35, sizeEnd: 0, colour: new THREE.Color(0.8, 1.8, 3.5), drag: 3 });
         }
         const dv = fwd.clone().setY(0).normalize().multiplyScalar(7 * power).addScaledVector(swipe, 5 * power).add(new THREE.Vector3(0, 2, 0));
-        // Buildings and loose pieces: cut exactly along the plane once the blade reaches them.
+        // Trigger ground-piercing trench as soon as the blade sweeps close to the earth!
+        if (!groundCarved && travelled > 3.5 && edgeCentre.y - reach * 0.7 < heightAt(edgeCentre.x, edgeCentre.z) + 3.2) {
+          carveEarth();
+        }
+        // Buildings and loose pieces: cut at most 1 structure per frame during smooth slow-mo (zero CPU stutter!).
         let cutsThisFrame = 0;
         for (const ch of this.chunks.near(edgeCentre, reach * 1.6 + 6)) {
-          if (!ch.alive || done.has(ch.id) || cutsThisFrame >= 6) continue;
+          if (!ch.alive || done.has(ch.id) || cutsThisFrame >= 1) continue;
           const p = this.chunks.centre(ch);
           if (Math.abs(plane.distanceToPoint(p)) > ch.radius) continue;
           const rel = p.clone().sub(eye);
@@ -641,13 +727,13 @@ export class Spells {
     this.fx.punch(0.9, 1.4, 0, 0.3);
     this.fx.freeze(0.05);
     this.fx.fogBurst(0.004, 0xa882ff, 0.32);
-    // Pushing Force Push into an open Black Hole supercharges it & warps you through to another planet!
+    // Pushing Force Push toward an open Black Hole supercharges it & warps you straight through to another planet!
     if (this.activeHole) {
       const toHole = this.activeHole.pos.clone().sub(origin);
       const distHole = toHole.length();
-      if (distHole < range * 1.15 && toHole.normalize().dot(fwd) > 0.55) {
+      if (distHole < 40 && (distHole < 6 || toHole.normalize().dot(fwd) > 0.22)) {
         const hole = this.activeHole;
-        setTimeout(() => hole.triggerWarp(), Math.min(260, Math.round((distHole / 46) * 1000)));
+        setTimeout(() => hole.triggerWarp(), Math.min(220, Math.round((distHole / 52) * 1000)));
       }
     }
     for (let i = 0; i < 3; i++) {

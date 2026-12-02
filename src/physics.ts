@@ -62,9 +62,9 @@ export class Physics {
     return this.byCollider.get(handle);
   }
 
-  /** Advance by dt seconds of game time (already scaled by hitstop). */
+  /** Advance by dt seconds of game time (already scaled by hitstop/slow-mo; capped at 2 substeps to prevent CPU spiral). */
   step(dt: number, beforeStep: (h: number) => void): void {
-    this.accumulator = Math.min(this.accumulator + dt, FIXED_DT * 5);
+    this.accumulator = Math.min(this.accumulator + dt, FIXED_DT * 2);
     while (this.accumulator >= FIXED_DT) {
       for (const b of this.bodies) {
         const t = b.body.translation(), r = b.body.rotation();

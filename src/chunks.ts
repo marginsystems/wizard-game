@@ -15,7 +15,7 @@ import { heightAt } from './world/terrain.ts';
 export type Stuff = 'wood' | 'stone' | 'straw' | 'metal';
 
 const DENSITY: Record<Stuff, number> = { wood: 0.45, stone: 0.9, straw: 0.25, metal: 2 };
-const MAX_DYNAMIC = 220;
+const MAX_DYNAMIC = 120;
 
 export interface Chunk {
   id: number;
@@ -148,7 +148,7 @@ export class Chunks {
     const desc = o.fixed ? RAPIER.RigidBodyDesc.fixed() : RAPIER.RigidBodyDesc.dynamic().setLinearDamping(0.04).setAngularDamping(0.45).setCcdEnabled(extent < 1.5);
     desc.setTranslation(world.x, world.y, world.z).setRotation(rot);
     const rb = this.physics.world.createRigidBody(desc);
-    const pts = hullPoints(own, 48);
+    const pts = hullPoints(own, 30);
     const hull = pts.length >= 12 ? RAPIER.ColliderDesc.convexHull(pts) : null;
     const size = box.getSize(new THREE.Vector3());
     const col = (hull ?? RAPIER.ColliderDesc.cuboid(Math.max(0.05, size.x / 2), Math.max(0.05, size.y / 2), Math.max(0.05, size.z / 2)))

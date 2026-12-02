@@ -129,6 +129,7 @@ async function main(): Promise<void> {
 
   const spells = new Spells(scene, physics, props, chunks, fx, sfx, kit, () => player.collider);
   spells.onCrater = (x, z, r, depth) => ground.addCrater(x, z, r, depth);
+  spells.onSlash = (ax, az, bx, bz, w, d) => ground.addSlash(ax, az, bx, bz, w, d);
   const hud = new Hud();
   chunks.onBreak = (pieces) => hud.addBreak(pieces, now);
   chunks.onCollapse = (at, extent) => fx.shakeAt(at, camera.position, Math.min(0.65, extent * 0.085), 55);
@@ -762,9 +763,11 @@ async function main(): Promise<void> {
         ? 'Black Hole · Keep Holding 👍'
         : drawingCut
           ? 'Cleave · Drag Wide & Release'
-          : handMode && handFrame && st.readySpell
-            ? CUE_LABEL[st.readySpell]
-            : null;
+          : spells.blackHolePos()
+            ? 'Black Hole Open · Force Push (🖐 / E) or Walk In to Warp!'
+            : handMode && handFrame && st.readySpell
+              ? CUE_LABEL[st.readySpell]
+              : null;
     const ringCharge = zenithCharge > 0.02 ? zenithCharge : st.blackHoleCharge > 0.04 ? st.blackHoleCharge : drawingCut ? 1 : (handMode && handFrame ? st.primeProgress : 0);
     hud.setPoseFeedback(readySpell, ringCharge, cue);
     overlay.otherHand = tracker.otherHandVisible;
