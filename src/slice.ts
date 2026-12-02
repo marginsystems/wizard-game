@@ -103,6 +103,26 @@ export function mergeByMaterial(parts: Part[]): Part[] {
   return out;
 }
 
+/**
+ * Parts for a new piece, one per material: repeated cuts leave several cap parts with the same
+ * cut material (and shattering keeps every one of them), each its own draw call in the main and
+ * shadow passes. Parts sharing a material are merged; a part alone with its material is copied
+ * when `copy` is set (the source is shared) or taken as it is.
+ */
+export function partsByMaterial(parts: Part[], copy: boolean): Part[] {
+  const counts = new Map<THREE.Material, number>();
+  for (const p of parts) counts.set(p.material, (counts.get(p.material) ?? 0) + 1);
+  if (counts.size === parts.length) return copy ? parts.map((p) => ({ geometry: p.geometry.clone(), material: p.material })) : parts;
+  const out: Part[] = [];
+  const shared: Part[] = [];
+  for (const p of parts) {
+    if (counts.get(p.material)! > 1) shared.push(p);
+    else out.push(copy ? { geometry: p.geometry.clone(), material: p.material } : p);
+  }
+  out.push(...mergeByMaterial(shared));
+  return out;
+}
+
 // ---- Cut material: the fresh cross-section glows hot, then cools ----
 
 const coolingCuts: { m: THREE.MeshStandardMaterial; t: number }[] = [];
@@ -414,11 +434,17 @@ export function centroidOf(parts: Part[]): THREE.Vector3 {
 
 export function boundsOf(parts: Part[], out = new THREE.Box3()): THREE.Box3 {
   out.makeEmpty();
-  const v = new THREE.Vector3();
+  let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
   for (const p of parts) {
     const pos = p.geometry.getAttribute('position').array as Float32Array;
-    for (let i = 0; i < pos.length; i += 3) out.expandByPoint(v.set(pos[i]!, pos[i + 1]!, pos[i + 2]!));
+    for (let i = 0; i < pos.length; i += 3) {
+      const x = pos[i]!, y = pos[i + 1]!, z = pos[i + 2]!;
+      if (x < x0) x0 = x; if (x > x1) x1 = x;
+      if (y < y0) y0 = y; if (y > y1) y1 = y;
+      if (z < z0) z0 = z; if (z > z1) z1 = z;
+    }
   }
+  if (x0 <= x1) { out.min.set(x0, y0, z0); out.max.set(x1, y1, z1); }
   return out;
 }
 
@@ -466,6 +492,9 @@ export function isCard(m: THREE.Material): boolean {
  * even sample. Leaf cards are left out when there is anything solid, so a tree
  * collides with its trunk and branches rather than a cone around its crown.
  */
+/** Most vertices hullPoints searches for extremes. */
+const HULL_SCAN = 6000;
+
 export function hullPoints(all: Part[], max = 64): Float32Array {
   const solid = all.filter((p) => !isCard(p.material));
   // A leafy piece holding only a twig collides with its leaves too, so it does not sink into the ground.
@@ -475,20 +504,32 @@ export function hullPoints(all: Part[], max = 64): Float32Array {
   const pts: number[] = [];
   const total = vertexCount(parts);
   const stride = Math.max(1, Math.floor(total / max));
+  // Big pieces (a house half is ~30k vertices) search their extremes over an even subset of
+  // vertices: the hull barely changes, and the search no longer stalls the frame that breaks them.
+  const scan = Math.max(1, Math.floor(total / HULL_SCAN));
   let i = 0;
   for (const p of parts) {
     const pos = p.geometry.getAttribute('position').array as Float32Array;
     for (let k = 0; k < pos.length; k += 3, i++) {
       const x = pos[k]!, y = pos[k + 1]!, z = pos[k + 2]!;
+      if (i % stride === 0) pts.push(x, y, z);
+      if (scan > 1 && i % scan !== 0) continue;
       for (let j = 0; j < HULL_DIRS.length; j++) {
         const dir = HULL_DIRS[j]!, d = x * dir.x + y * dir.y + z * dir.z;
         const b = best[j]!;
         if (d > b.d) { b.d = d; b.x = x; b.y = y; b.z = z; }
       }
-      if (i % stride === 0) pts.push(x, y, z);
     }
   }
-  for (const b of best) if (b.d > -Infinity) pts.push(b.x, b.y, b.z);
+  // Neighbouring directions often share an extreme vertex; repeated points only trouble the hull builder.
+  const extremes: number[] = [];
+  for (const b of best) {
+    if (b.d === -Infinity) continue;
+    let seen = false;
+    for (let k = 0; k < extremes.length && !seen; k += 3) seen = extremes[k] === b.x && extremes[k + 1] === b.y && extremes[k + 2] === b.z;
+    if (!seen) extremes.push(b.x, b.y, b.z);
+  }
+  pts.push(...extremes);
   return new Float32Array(pts);
 }
 
@@ -511,12 +552,12 @@ export function shardMaterial(m: THREE.Material): THREE.Material {
   return d;
 }
 
-export function meshOfParts(parts: Part[]): THREE.Group {
+export function meshOfParts(parts: Part[], castShadow = true): THREE.Group {
   const g = new THREE.Group();
   for (const p of parts) {
-    p.geometry.computeBoundingSphere();
+    if (!p.geometry.boundingSphere) p.geometry.computeBoundingSphere();
     const m = new THREE.Mesh(p.geometry, shardMaterial(p.material));
-    m.castShadow = true;
+    m.castShadow = castShadow;
     m.receiveShadow = true;
     g.add(m);
   }

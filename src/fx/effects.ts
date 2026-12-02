@@ -216,8 +216,13 @@ export class Effects {
     };
   }
 
-  ring(pos: THREE.Vector3, normal: THREE.Vector3, colour: THREE.ColorRepresentation, r0: number, r1: number, life: number, thickness = 0.25): void {
-    const mat = new THREE.ShaderMaterial({
+  /** One material of each kind the blast effects create on the fly, for shader warm-up at load. */
+  warmMaterials(): THREE.Material[] {
+    return [this.ringMaterial(new THREE.Color(), 0.25), this.createSigil().mat, this.scorchMaterial()];
+  }
+
+  private ringMaterial(colour: THREE.ColorRepresentation, thickness: number): THREE.ShaderMaterial {
+    return new THREE.ShaderMaterial({
       vertexShader: RING_VERT,
       fragmentShader: RING_FRAG,
       uniforms: { uColour: { value: new THREE.Color(colour) }, uAlpha: { value: 1 }, uThickness: { value: thickness } },
@@ -226,6 +231,10 @@ export class Effects {
       blending: THREE.AdditiveBlending,
       side: THREE.DoubleSide,
     });
+  }
+
+  ring(pos: THREE.Vector3, normal: THREE.Vector3, colour: THREE.ColorRepresentation, r0: number, r1: number, life: number, thickness = 0.25): void {
+    const mat = this.ringMaterial(colour, thickness);
     const mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat);
     mesh.position.copy(pos);
     mesh.lookAt(v3.copy(pos).add(normal));
@@ -259,8 +268,12 @@ export class Effects {
     this.rings.push({ mesh, t: 0, life, r0, r1, mat, spin: 0.9 });
   }
 
+  private scorchMaterial(): THREE.MeshBasicMaterial {
+    return new THREE.MeshBasicMaterial({ map: this.scorchTexture, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, opacity: 0.85 });
+  }
+
   scorch(pos: THREE.Vector3, radius: number): void {
-    const mat = new THREE.MeshBasicMaterial({ map: this.scorchTexture, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, opacity: 0.85 });
+    const mat = this.scorchMaterial();
     const mesh = new THREE.Mesh(new THREE.PlaneGeometry(radius * 2, radius * 2), mat);
     mesh.rotation.x = -Math.PI / 2;
     mesh.rotation.z = Math.random() * 6.28;

@@ -193,29 +193,65 @@ export class Ground {
 
   private finish(i0: number, j0: number, i1: number, j1: number): void {
     const geo = this.terrain.mesh.geometry as THREE.BufferGeometry;
-    this.pos.needsUpdate = true;
-    this.colour.needsUpdate = true;
-    this.far.needsUpdate = true;
-    // Fast local normal recompute over ONLY the touched vertices (avoids 80ms full-terrain stall on Cleave/Meteor!)
-    const nor = geo.getAttribute('normal') as THREE.BufferAttribute | undefined;
-    if (nor && (i1 - i0 < TERRAIN_SEGMENTS || j1 - j0 < TERRAIN_SEGMENTS)) {
-      const ni0 = Math.max(1, i0 - 1), ni1 = Math.min(TERRAIN_SEGMENTS - 1, i1 + 1);
-      const nj0 = Math.max(1, j0 - 1), nj1 = Math.min(TERRAIN_SEGMENTS - 1, j1 + 1);
-      const inv2Step = 1 / (2 * STEP);
-      for (let j = nj0; j <= nj1; j++) for (let i = ni0; i <= ni1; i++) {
-        const v = j * RES + i;
-        const dhx = (this.pos.getY(v + 1) - this.pos.getY(v - 1)) * inv2Step;
-        const dhz = (this.pos.getY(v + RES) - this.pos.getY(v - RES)) * inv2Step;
-        const len = Math.hypot(-dhx, 1, -dhz);
-        nor.setXYZ(v, -dhx / len, 1 / len, -dhz / len);
-      }
-      nor.needsUpdate = true;
-    } else {
+    const whole = i0 <= 0 && j0 <= 0 && i1 >= TERRAIN_SEGMENTS && j1 >= TERRAIN_SEGMENTS;
+    // Normals change one vertex beyond the dug heights; only those rows are re-uploaded.
+    const r0 = Math.max(0, j0 - 1), r1 = Math.min(TERRAIN_SEGMENTS, j1 + 1);
+    const normal = geo.getAttribute('normal') as THREE.BufferAttribute;
+    if (whole) {
       geo.computeVertexNormals();
+      geo.computeBoundingSphere();
+    } else {
+      // A crater/slash only recomputes & re-uploads the dug patch instead of the whole terrain.
+      this.normalsIn(Math.max(0, i0 - 1), r0, Math.min(TERRAIN_SEGMENTS, i1 + 1), r1);
     }
-    syncTexture(this.terrain.field, this.terrain.heightTexture);
+    for (const a of [this.pos, this.colour, this.far, normal]) {
+      // A whole update must not be cut down to ranges a partial one queued earlier in the frame.
+      if (whole) a.clearUpdateRanges();
+      else a.addUpdateRange(r0 * RES * a.itemSize, (r1 - r0 + 1) * RES * a.itemSize);
+      a.needsUpdate = true;
+    }
+    // The field holds two entries (height, grass) per vertex.
+    syncTexture(this.terrain.field, this.terrain.heightTexture, whole ? 0 : r0 * RES * 2, whole ? undefined : (r1 + 1) * RES * 2);
     const t0i = Math.floor(Math.max(0, i0 - 1) / TILE), t1i = Math.floor(Math.min(TERRAIN_SEGMENTS - 1, i1) / TILE);
     const t0j = Math.floor(Math.max(0, j0 - 1) / TILE), t1j = Math.floor(Math.min(TERRAIN_SEGMENTS - 1, j1) / TILE);
     for (let tj = t0j; tj <= t1j; tj++) for (let ti = t0i; ti <= t1i; ti++) this.buildTile(tj * this.tilesPerRow + ti);
+  }
+
+  /**
+   * Vertex normals of the grid vertices in [i0, i1] x [j0, j1], exactly as
+   * BufferGeometry.computeVertexNormals gives them (area-weighted face normals
+   * of every triangle around the vertex), without touching the rest of the grid.
+   */
+  private normalsIn(i0: number, j0: number, i1: number, j1: number): void {
+    const geo = this.terrain.mesh.geometry as THREE.BufferGeometry;
+    const nAttr = geo.getAttribute('normal') as THREE.BufferAttribute;
+    const n = nAttr.array as Float32Array, p = this.pos.array as Float32Array;
+    for (let j = j0; j <= j1; j++) n.fill(0, (j * RES + i0) * 3, (j * RES + i1 + 1) * 3);
+    const add = (v: number, x: number, y: number, z: number): void => {
+      const i = v % RES, j = (v - i) / RES;
+      if (i < i0 || i > i1 || j < j0 || j > j1) return;
+      n[v * 3] += x; n[v * 3 + 1] += y; n[v * 3 + 2] += z;
+    };
+    const face = (a: number, b: number, c: number): void => {
+      // (c - b) x (a - b), as computeVertexNormals does.
+      const bx = p[b * 3]!, by = p[b * 3 + 1]!, bz = p[b * 3 + 2]!;
+      const cbx = p[c * 3]! - bx, cby = p[c * 3 + 1]! - by, cbz = p[c * 3 + 2]! - bz;
+      const abx = p[a * 3]! - bx, aby = p[a * 3 + 1]! - by, abz = p[a * 3 + 2]! - bz;
+      const x = cby * abz - cbz * aby, y = cbz * abx - cbx * abz, z = cbx * aby - cby * abx;
+      add(a, x, y, z); add(b, x, y, z); add(c, x, y, z);
+    };
+    // PlaneGeometry cells: a = (i, j), b = (i, j + 1), c = (i + 1, j + 1), d = (i + 1, j); faces abd and bcd.
+    for (let cj = Math.max(0, j0 - 1); cj <= Math.min(TERRAIN_SEGMENTS - 1, j1); cj++) {
+      for (let ci = Math.max(0, i0 - 1); ci <= Math.min(TERRAIN_SEGMENTS - 1, i1); ci++) {
+        const a = cj * RES + ci, b = a + RES, c = b + 1, d = a + 1;
+        face(a, b, d);
+        face(b, c, d);
+      }
+    }
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const v = (j * RES + i) * 3;
+      const l = Math.hypot(n[v]!, n[v + 1]!, n[v + 2]!) || 1;
+      n[v] /= l; n[v + 1] /= l; n[v + 2] /= l;
+    }
   }
 }

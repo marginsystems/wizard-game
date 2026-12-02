@@ -114,11 +114,6 @@ async function main(): Promise<void> {
   const creatures = new ValleyCreatures(fx, sfx, chunks);
   scene.add(creatures.group);
   const props = new Destructibles(kit, physics, fx, sfx, chunks);
-  {
-    const mats = new Set<THREE.Material>();
-    for (const o of kit.values()) o.traverse((m) => { if (m instanceof THREE.Mesh) for (const x of [m.material].flat()) mats.add(x); });
-    chunks.prewarm(renderer, camera, [...mats]);
-  }
   placeDestructibles(props, town.blocked);
   scene.add(props.group);
 
@@ -210,8 +205,16 @@ async function main(): Promise<void> {
     if (ev) pendingGestures.push(ev);
   });
 
-  // Warm the shaders so the first spell does not hitch.
+  // Warm the shaders so the first spell, and the first break of each material, does not hitch.
   renderer.compile(scene, camera);
+  {
+    const mats = new Set<THREE.Material>();
+    const collect = (o: THREE.Object3D): void => o.traverse((m) => { if (m instanceof THREE.Mesh) for (const x of [m.material].flat()) mats.add(x); });
+    for (const o of kit.values()) collect(o);
+    if (town.windmillRotor) collect(town.windmillRotor);
+    collect(creatures.group); // the stone guardian shatters into chunks too
+    chunks.prewarm(renderer, scene, camera, mats, () => post.composer.render(0), fx.warmMaterials());
+  }
   progress(1, 'Ready to cast');
   const loading = $('loading');
   setTimeout(() => { loading.style.opacity = '0'; }, 220);

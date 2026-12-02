@@ -4,6 +4,8 @@ import * as THREE from 'three';
 export { RAPIER };
 
 export const FIXED_DT = 1 / 60;
+/** Fixed steps one rendered frame may run at most (see Physics.step). */
+const MAX_SUBSTEPS = 2;
 
 export interface Body {
   body: RAPIER.RigidBody;
@@ -21,11 +23,13 @@ export class Physics {
   bodies = new Set<Body>();
   private accumulator = 0;
   private byCollider = new Map<number, Body>();
+  private tmpQ = new THREE.Quaternion();
 
   async init(): Promise<void> {
     await RAPIER.init();
     this.world = new RAPIER.World({ x: 0, y: -16, z: 0 });
-    this.world.integrationParameters.numSolverIterations = 6;
+    // Rapier's default (this was 6): fewer solver passes per step while hundreds of pieces are in contact.
+    this.world.integrationParameters.numSolverIterations = 4;
   }
 
   addStaticTrimesh(vertices: Float32Array, indices: Uint32Array): void {
@@ -64,9 +68,14 @@ export class Physics {
 
   /** Advance by dt seconds of game time (already scaled by hitstop/slow-mo; capped at 2 substeps to prevent CPU spiral). */
   step(dt: number, beforeStep: (h: number) => void): void {
-    this.accumulator = Math.min(this.accumulator + dt, FIXED_DT * 2);
+    // At most MAX_SUBSTEPS fixed steps per frame. A slow frame (a big blast) would otherwise
+    // queue more steps for the next frame, which makes that frame slower still: below
+    // 60 / MAX_SUBSTEPS fps the world runs briefly in slow motion instead of spiralling.
+    this.accumulator = Math.min(this.accumulator + dt, FIXED_DT * MAX_SUBSTEPS);
     while (this.accumulator >= FIXED_DT) {
       for (const b of this.bodies) {
+        // Sleeping and fixed bodies do not move, so their previous pose is already current.
+        if (b.body.isSleeping() || b.body.isFixed()) continue;
         const t = b.body.translation(), r = b.body.rotation();
         b.prevPos.set(t.x, t.y, t.z);
         b.prevRot.set(r.x, r.y, r.z, r.w);
@@ -76,14 +85,20 @@ export class Physics {
       this.accumulator -= FIXED_DT;
     }
     const alpha = this.accumulator / FIXED_DT;
-    const q = new THREE.Quaternion();
+    const q = this.tmpQ;
     for (const b of this.bodies) {
-      if (b.body.isSleeping() && b.object.userData['synced']) continue;
+      const still = b.body.isSleeping() || b.body.isFixed();
+      if (still && b.object.userData['synced']) continue;
       const t = b.body.translation(), r = b.body.rotation();
+      if (still) {
+        // Settle exactly on the resting pose, and keep it as the previous pose for when it wakes.
+        b.prevPos.set(t.x, t.y, t.z);
+        b.prevRot.set(r.x, r.y, r.z, r.w);
+      }
       b.object.position.set(t.x, t.y, t.z).lerp(b.prevPos, 1 - alpha);
       q.set(r.x, r.y, r.z, r.w);
       b.object.quaternion.copy(b.prevRot).slerp(q, alpha);
-      b.object.userData['synced'] = b.body.isSleeping();
+      b.object.userData['synced'] = still;
     }
   }
 }

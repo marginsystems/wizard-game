@@ -172,9 +172,10 @@ export interface Terrain {
   heightTexture: THREE.DataTexture;
 }
 
-export function syncTexture(field: Float32Array, tex: THREE.DataTexture): void {
+/** Copy the height/grass field into its half-float texture; `from`/`to` limit the copy to a range of entries. */
+export function syncTexture(field: Float32Array, tex: THREE.DataTexture, from = 0, to = field.length): void {
   const out = tex.image.data as Uint16Array;
-  for (let i = 0; i < field.length; i++) out[i] = THREE.DataUtils.toHalfFloat(field[i]!);
+  for (let i = from; i < to; i++) out[i] = THREE.DataUtils.toHalfFloat(field[i]!);
   tex.needsUpdate = true;
 }
 
