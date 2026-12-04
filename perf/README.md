@@ -54,7 +54,7 @@ An A/B verdict is `B BETTER` only when every B run beats every A run and the med
 
 Newest first: the target, the data that pointed at it, the change, the A/B result.
 
-### Bounds measured once per piece (BOUNDS)
+### Bounds measured once per piece (95a1e41)
 - **Data:** the barrage CPU profile (unminified build) put 332 ms in `boundsOf` and 298 ms in three's `computeBoundingSphere`. A cut measured each half's bounds three or four times: volume, grounded, velocity, then again in `spawn`.
 - **Change:** cut and carve measure each piece once and hand the box to `spawn`, which reuses it when the parts come through unmerged. `computeSphere` replaces three's `computeBoundingSphere` with the same arithmetic read straight from the array. It is bit-identical on 600/600 cases, including -0, NaN and empty geometry (`perf/probes/sphere-bench.ts`), and 3.3× faster.
 - **A/B:** nothing changed beyond noise. Barrage medians went fps 54.9 → 55.4 and jank 805 → 676 ms, but the runs overlapped. Kept as a CPU saving that is identical in output.
