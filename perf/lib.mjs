@@ -229,7 +229,8 @@ export function profileSelf(profile, timeOriginDelta, fromMs, toMs, top = 25) {
     const dt = (profile.timeDeltas[i + 1] ?? 0) / 1000;
     let id = profile.samples[i];
     const cf = nodes.get(id).callFrame;
-    if (cf.functionName === '(idle)' || cf.functionName === '(program)') continue;
+    // (program) is native time outside JS (GL calls blocking, uploads, layout): counted, so long frames add up.
+    if (cf.functionName === '(idle)') continue;
     self.set(key(cf), (self.get(key(cf)) ?? 0) + dt);
     total += dt;
     const seen = new Set();
