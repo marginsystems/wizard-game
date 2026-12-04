@@ -2,6 +2,8 @@
 
 A wizard game you play with your hand. Raise your hand to the webcam and cast spells in a Three.js world. Hand tracking runs in the browser with Google's MediaPipe Hand Landmarker; physics is Rapier.
 
+If you enjoy the game or find the code useful, please [star the repository](https://github.com/marginsystems/wizard-game): it helps other players and developers find it.
+
 ## Run it
 
 ```bash
