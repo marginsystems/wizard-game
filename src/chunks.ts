@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RAPIER, type Body, type Physics } from './physics.ts';
-import { type Part, boundsOf, freshCutMaterial, hullPoints, isCard, meshOfParts, partsByMaterial, partsOf, restingCutMaterial, shardMaterial, shatterParts, splitParts, vertexCount } from './slice.ts';
+import { ChunkBatches, type Slot } from './chunk-batches.ts';
+import { type Part, boundsOf, freshCutMaterial, hullPoints, isCard, partsByMaterial, partsOf, restingCutMaterial, shardMaterial, shatterParts, splitParts, translateGeometry, vertexCount } from './slice.ts';
 import type { Effects } from './fx/effects.ts';
 import type { Sfx } from './audio.ts';
 import { heightAt } from './world/terrain.ts';
@@ -26,7 +27,12 @@ export interface Chunk {
   name?: string;
   /** Geometry in the object's local frame (centred on its bounds). */
   parts: Part[];
+  /** The pose physics and the fades move; the parts are drawn through the batches at its matrix. */
   object: THREE.Group;
+  /** Where the parts are drawn (see ChunkBatches). */
+  slots: Slot[];
+  /** The pose was copied to the batches while the chunk was at rest, so it need not be again. */
+  placedAtRest: boolean;
   body: Body;
   fixed: boolean;
   stuff: Stuff;
@@ -87,6 +93,9 @@ let nextId = 1;
 
 interface Snap { t: THREE.Vector3; lv: THREE.Vector3; av: THREE.Vector3; fixed: boolean }
 
+/** A building's parts as spawn prepares them (centred, bounded) and its hull points, computed once. */
+interface Prepared { parts: Part[]; centre: THREE.Vector3; size: THREE.Vector3; extent: number; radius: number; hull: Float32Array }
+
 export class Chunks {
   readonly group = new THREE.Group();
   readonly list: Chunk[] = [];
@@ -98,8 +107,12 @@ export class Chunks {
   private time = 0;
   private blueprints: Blueprint[] = [];
   private lastCrack = 0;
+  private prepared = new WeakMap<Part[], Prepared>();
+  /** The blueprint each standing original building was made from. */
+  private madeFrom = new Map<Chunk, Blueprint>();
   /** Heavy breaks per frame are limited so a chain reaction cannot stall a frame. */
   private breaksThisFrame = 0;
+  private batches = new ChunkBatches(this.group);
 
   constructor(private physics: Physics, private fx: Effects, private sfx: Sfx) {
     this.group.name = 'chunks';
@@ -109,7 +122,7 @@ export class Chunks {
 
   addBuildings(blueprints: Blueprint[]): void {
     this.blueprints.push(...blueprints);
-    for (const b of blueprints) this.spawn(b.parts, new THREE.Matrix4(), { name: b.name, fixed: true, stuff: b.stuff, colour: b.colour, owner: 'building' });
+    for (const b of blueprints) this.madeFrom.set(this.spawn(b.parts, new THREE.Matrix4(), { name: b.name, fixed: true, stuff: b.stuff, colour: b.colour, owner: 'building' }), b);
   }
 
   /** True if the named original building chunk is still standing intact. */
@@ -117,11 +130,24 @@ export class Chunks {
     return this.list.some((c) => c.alive && c.fixed && c.name === name);
   }
 
-  /** Put every building back and clear their rubble. */
+  /** Put every building back and clear their rubble. Buildings still standing whole are kept, not made again. */
   rebuild(): void {
-    for (const c of [...this.list]) this.retire(c);
+    const intact = new Map<Blueprint, Chunk>();
+    for (const c of [...this.list]) {
+      const b = this.madeFrom.get(c);
+      if (b && c.alive && c.fixed && !intact.has(b)) intact.set(b, c);
+      else this.retire(c);
+    }
+    // Retiring leaves pieces already fading out in the list to finish their fade; keep them, in order.
+    const fading = this.list.filter((c) => !c.alive);
+    this.list.length = 0;
+    this.list.push(...fading);
+    this.madeFrom.clear();
     for (const b of this.blueprints) {
-      const c = this.spawn(b.parts, new THREE.Matrix4(), { name: b.name, fixed: true, stuff: b.stuff, colour: b.colour, owner: 'building' });
+      const kept = intact.get(b);
+      const c = kept ?? this.spawn(b.parts, new THREE.Matrix4(), { name: b.name, fixed: true, stuff: b.stuff, colour: b.colour, owner: 'building' });
+      if (kept) { kept.born = this.time; kept.lastSpeed = 0; kept.still = 0; this.list.push(kept); }
+      this.madeFrom.set(c, b);
       c.object.scale.setScalar(0.001);
       c.fading = -2; // grows back in update()
     }
@@ -143,18 +169,24 @@ export class Chunks {
     geo.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(geo.getAttribute('position').count * 3).fill(1), 3));
     const warm = new THREE.Group();
     camera.updateMatrixWorld();
-    warm.position.copy(camera.getWorldPosition(new THREE.Vector3())).addScaledVector(camera.getWorldDirection(new THREE.Vector3()), 1);
-    for (const m of mats) for (const castShadow of [true, false]) {
+    const at = camera.getWorldPosition(new THREE.Vector3()).addScaledVector(camera.getWorldDirection(new THREE.Vector3()), 1);
+    // Pieces are drawn through batches, so warm the batched programs; blast effects as plain meshes.
+    for (const m of asIs) for (const castShadow of [true, false]) {
       const mesh = new THREE.Mesh(geo, m);
+      mesh.position.copy(at);
       mesh.castShadow = castShadow;
       mesh.receiveShadow = true;
       mesh.frustumCulled = false;
       warm.add(mesh);
     }
+    const shardMats = [...mats].filter((m) => !asIs.includes(m));
+    const batched = this.batches.warm(shardMats, geo, at);
+    warm.add(...batched);
     scene.add(warm);
     renderer.compile(scene, camera);
     render();
     scene.remove(warm);
+    for (const b of batched) (b as THREE.BatchedMesh).dispose();
     geo.dispose();
     // The materials are deliberately never disposed: disposing the last user of a program deletes
     // it, and the next ring or break would compile it all over again.
@@ -164,21 +196,32 @@ export class Chunks {
 
   /** Make a chunk from parts placed in the world by `frame` (the parts are copied unless `owned`). */
   spawn(parts: Part[], frame: THREE.Matrix4, o: SpawnOptions): Chunk {
-    const own = partsByMaterial(parts, !o.owned);
-    const box = boundsOf(own);
-    const c = box.getCenter(new THREE.Vector3());
-    for (const p of own) p.geometry.translate(-c.x, -c.y, -c.z);
-    const extent = box.getSize(new THREE.Vector3()).length();
-    let radius = 0;
-    for (const p of own) { p.geometry.computeBoundingSphere(); radius = Math.max(radius, p.geometry.boundingSphere!.center.length() + p.geometry.boundingSphere!.radius); }
+    const prep = o.fixed && o.name !== undefined && !o.owned ? this.prepare(parts) : null;
+    let own: Part[], c: THREE.Vector3, extent: number, radius: number, size: THREE.Vector3;
+    if (prep) {
+      own = prep.parts.map((p) => ({ geometry: p.geometry.clone(), material: p.material }));
+      c = prep.centre.clone();
+      extent = prep.extent;
+      radius = prep.radius;
+      size = prep.size.clone();
+    } else {
+      own = partsByMaterial(parts, !o.owned);
+      const box = boundsOf(own);
+      c = box.getCenter(new THREE.Vector3());
+      for (const p of own) translateGeometry(p.geometry, -c.x, -c.y, -c.z);
+      extent = box.getSize(new THREE.Vector3()).length();
+      size = box.getSize(new THREE.Vector3());
+      radius = 0;
+      for (const p of own) { p.geometry.computeBoundingSphere(); radius = Math.max(radius, p.geometry.boundingSphere!.center.length() + p.geometry.boundingSphere!.radius); }
+    }
     const pos = new THREE.Vector3(), rot = new THREE.Quaternion(), scl = new THREE.Vector3();
     frame.decompose(pos, rot, scl);
     const world = c.clone().applyMatrix4(frame);
     // Small debris does not cast shadows: hundreds of extra shadow-map draws for specks nobody sees.
-    const object = meshOfParts(own, o.fixed || extent >= DEBRIS_EXTENT * 0.75);
+    const slots = this.batches.add(own, o.fixed || extent >= DEBRIS_EXTENT * 0.75);
+    const object = new THREE.Group();
     object.position.copy(world);
     object.quaternion.copy(rot);
-    this.group.add(object);
 
     // Small debris spins down sooner, so it settles (and sleeps) instead of rolling for seconds.
     const desc = o.fixed ? RAPIER.RigidBodyDesc.fixed()
@@ -186,8 +229,7 @@ export class Chunks {
     desc.setTranslation(world.x, world.y, world.z).setRotation(rot);
     const rb = this.physics.world.createRigidBody(desc);
     // Contact cost grows with hull faces: small pieces get coarse hulls nobody can tell apart.
-    const pts = hullPoints(own, o.fixed || extent > 3 ? 48 : extent > DEBRIS_EXTENT ? 24 : 12);
-    const size = box.getSize(new THREE.Vector3());
+    const pts = prep ? prep.hull : hullPoints(own, o.fixed || extent > 3 ? 48 : extent > DEBRIS_EXTENT ? 24 : 12);
     const material = (d: RAPIER.ColliderDesc): RAPIER.ColliderDesc => d.setDensity(DENSITY[o.stuff]).setFriction(o.slip ? 0.15 : 0.9).setRestitution(0.03);
     const boxCollider = (): RAPIER.ColliderDesc => material(RAPIER.ColliderDesc.cuboid(Math.max(0.05, size.x / 2), Math.max(0.05, size.y / 2), Math.max(0.05, size.z / 2)));
     try {
@@ -212,7 +254,7 @@ export class Chunks {
     const body = this.physics.register({ body: rb, object, kind: 'chunk', ref: null });
     const life = o.fixed ? Infinity : o.life ?? (extent > 4 ? 12 + Math.random() * 4 : extent > 1.5 ? 7 + Math.random() * 3 : 3.5 + Math.random() * 2.5);
     const chunk: Chunk = {
-      id: nextId++, name: o.name, parts: own, object, body, fixed: !!o.fixed, stuff: o.stuff, colour: o.colour, radius, extent,
+      id: nextId++, name: o.name, parts: own, object, slots, placedAtRest: false, body, fixed: !!o.fixed, stuff: o.stuff, colour: o.colour, radius, extent,
       born: this.time, dieAt: this.time + life, fading: -1, gen: o.gen ?? 0, owner: o.owner, lastSpeed: o.vel?.length() ?? 0, still: 0, alive: true,
       slipUntil: o.slip ? this.time + o.slip : 0,
       hangUntil: !o.fixed && o.hang ? this.time + o.hang : 0,
@@ -224,6 +266,21 @@ export class Chunks {
     this.byBody.set(body, chunk);
     this.cap();
     return chunk;
+  }
+
+  /** What spawn derives from a building's parts, worked out the first time and kept for rebuilds. */
+  private prepare(parts: Part[]): Prepared {
+    const known = this.prepared.get(parts);
+    if (known) return known;
+    const own = partsByMaterial(parts, true);
+    const box = boundsOf(own);
+    const centre = box.getCenter(new THREE.Vector3());
+    for (const p of own) translateGeometry(p.geometry, -centre.x, -centre.y, -centre.z);
+    let radius = 0;
+    for (const p of own) { p.geometry.computeBoundingSphere(); radius = Math.max(radius, p.geometry.boundingSphere!.center.length() + p.geometry.boundingSphere!.radius); }
+    const prep: Prepared = { parts: own, centre, size: box.getSize(new THREE.Vector3()), extent: box.getSize(new THREE.Vector3()).length(), radius, hull: hullPoints(own, 48) };
+    this.prepared.set(parts, prep);
+    return prep;
   }
 
   /** Turn a live scene Object3D (e.g. windmill sails) into a tumbling dynamic physics chunk. */
@@ -512,17 +569,31 @@ export class Chunks {
   }
 
   private retire(c: Chunk): void {
+    this.madeFrom.delete(c);
     if (!c.alive) return;
     c.alive = false;
     this.physics.remove(c.body);
     this.byBody.delete(c.body);
-    this.group.remove(c.object);
+    this.batches.remove(c.slots);
     for (const p of c.parts) p.geometry.dispose();
     const i = this.list.indexOf(c);
     if (i >= 0) this.list.splice(i, 1);
   }
 
   // ---- Per frame ----
+
+  /** Copy every chunk's pose to the batches; call once a frame, after everything has moved, before rendering. */
+  draw(): void {
+    for (const c of this.list) {
+      // Standing buildings and sleeping pieces keep their pose: copy it once.
+      const rest = c.alive && c.fading === -1 && c.object.userData['synced'] === true;
+      if (rest && c.placedAtRest) continue;
+      c.placedAtRest = rest;
+      c.object.updateMatrix();
+      this.batches.place(c.slots, c.object.matrix);
+    }
+    this.batches.update();
+  }
 
   update(dt: number): void {
     this.time += dt;
@@ -550,7 +621,7 @@ export class Chunks {
           c.object.scale.setScalar(k * k * (3 - 2 * k) + 1e-3);
         }
         if (c.fading > (big ? 2.2 : 0.5)) {
-          this.group.remove(c.object);
+          this.batches.remove(c.slots);
           for (const p of c.parts) p.geometry.dispose();
           this.list.splice(i, 1);
         }

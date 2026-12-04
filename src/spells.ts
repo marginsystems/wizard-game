@@ -177,6 +177,83 @@ const SLASH_VERT = /* glsl */ `
   void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
 `;
 
+function slashArcMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    vertexShader: SLASH_VERT, fragmentShader: SLASH_FRAG,
+    uniforms: { uColour: { value: new THREE.Color(0.45, 1.55, 3.3) }, uAlpha: { value: 1 } },
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+  });
+}
+
+const CLEFT_FRAG = /* glsl */ `
+          uniform float uAlpha;
+          varying vec2 vUv;
+          void main() {
+            float across = 1.0 - abs(vUv.y - 0.5) * 2.0;
+            float along = sin(vUv.x * 3.14159265);
+            float core = pow(max(0.0, across), 3.0) * along;
+            vec3 c = mix(vec3(0.35, 1.35, 3.2), vec3(2.2, 2.8, 3.4), core);
+            gl_FragColor = vec4(c, pow(max(0.0, across), 1.35) * along * uAlpha);
+          }`;
+
+function cleftMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    vertexShader: SLASH_VERT,
+    fragmentShader: CLEFT_FRAG,
+    uniforms: { uAlpha: { value: 1 } },
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+  });
+}
+
+const SLASH_LINE_FRAG = /* glsl */ `
+        uniform float uReveal;
+        uniform float uAlpha;
+        varying vec2 vUv;
+        void main() {
+          float across = 1.0 - abs(vUv.y - 0.5) * 2.0;
+          float head = smoothstep(uReveal, uReveal - 0.08, vUv.x);
+          float tail = smoothstep(0.0, 0.35, vUv.x);
+          vec3 c = mix(vec3(0.5, 1.2, 3.0), vec3(3.0), pow(across, 3.0));
+          gl_FragColor = vec4(c, across * head * tail * uAlpha);
+        }`;
+
+function slashLineMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    vertexShader: SLASH_VERT,
+    fragmentShader: SLASH_LINE_FRAG,
+    uniforms: { uReveal: { value: 0 }, uAlpha: { value: 1 } },
+    transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+  });
+}
+
+function holeCoreMaterial(): THREE.MeshBasicMaterial {
+  return new THREE.MeshBasicMaterial({ color: 0x000000, fog: false });
+}
+
+function holeRimMaterial(): THREE.MeshBasicMaterial {
+  return new THREE.MeshBasicMaterial({
+    color: new THREE.Color(2.4, 1.1, 4.4),
+    transparent: true,
+    opacity: 0.42,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    fog: false,
+    side: THREE.BackSide,
+  });
+}
+
+function accretionMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    vertexShader: SLASH_VERT,
+    fragmentShader: ACCRETION_FRAG,
+    uniforms: { uTime: { value: 0 }, uAlpha: { value: 1 } },
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+  });
+}
+
 function arcGeometry(inner: number, outer: number, sweep: number, segments = 40): THREE.BufferGeometry {
   const pos: number[] = [], uv: number[] = [], idx: number[] = [];
   for (let i = 0; i <= segments; i++) {
@@ -309,6 +386,14 @@ export class Spells {
     this.fx.shake(charge * 0.045);
   }
 
+  /**
+   * One of each material a spell makes on the fly, so the loading warm-up compiles and draws their
+   * programs; otherwise the first cast of a spell links a shader mid-frame.
+   */
+  warmMaterials(): THREE.Material[] {
+    return [createSolarMaterial(), slashArcMaterial(), cleftMaterial(), slashLineMaterial(), holeCoreMaterial(), holeRimMaterial(), accretionMaterial()];
+  }
+
   cast(c: CastRequest): void {
     if (c.spell === 'cleave') this.cleave(c);
     else if (c.spell === 'fireball') this.fireball(c);
@@ -349,11 +434,7 @@ export class Spells {
     const basis = new THREE.Matrix4().makeBasis(fwd, swipe, normal);
     // Tilt the crescent toward the camera so it reads as a blade, not an edge-on line.
     const tilt = new THREE.Quaternion().setFromAxisAngle(swipe, 0.65);
-    const mat = new THREE.ShaderMaterial({
-      vertexShader: SLASH_VERT, fragmentShader: SLASH_FRAG,
-      uniforms: { uColour: { value: new THREE.Color(0.45, 1.55, 3.3) }, uAlpha: { value: 1 } },
-      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
-    });
+    const mat = slashArcMaterial();
     const mesh = new THREE.Mesh(this.arc, mat);
     mesh.quaternion.setFromRotationMatrix(basis).premultiply(tilt);
     const start = plane.projectPoint(c.origin, new THREE.Vector3());
@@ -414,21 +495,7 @@ export class Spells {
       }
       // Glowing cyan-violet arcane cleft ribbon lingering in the carved earth trench!
       const midX = (ax + bx) * 0.5, midZ = (az + bz) * 0.5;
-      const gMat = new THREE.ShaderMaterial({
-        vertexShader: SLASH_VERT,
-        fragmentShader: /* glsl */ `
-          uniform float uAlpha;
-          varying vec2 vUv;
-          void main() {
-            float across = 1.0 - abs(vUv.y - 0.5) * 2.0;
-            float along = sin(vUv.x * 3.14159265);
-            float core = pow(max(0.0, across), 3.0) * along;
-            vec3 c = mix(vec3(0.35, 1.35, 3.2), vec3(2.2, 2.8, 3.4), core);
-            gl_FragColor = vec4(c, pow(max(0.0, across), 1.35) * along * uAlpha);
-          }`,
-        uniforms: { uAlpha: { value: 1 } },
-        transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
-      });
+      const gMat = cleftMaterial();
       const gGeo = new THREE.PlaneGeometry(len, 2.35 * power, 36, 1);
       gGeo.rotateX(-Math.PI / 2);
       const yaw = Math.atan2(bx - ax, bz - az) - Math.PI / 2;
@@ -543,22 +610,7 @@ export class Spells {
     const centre = c.eye.clone().addScaledVector(c.cut.ray, depth);
     const len = 14, width = 0.06;
     const geo = new THREE.PlaneGeometry(len, width, 1, 1);
-    const mat = new THREE.ShaderMaterial({
-      vertexShader: SLASH_VERT,
-      fragmentShader: /* glsl */ `
-        uniform float uReveal;
-        uniform float uAlpha;
-        varying vec2 vUv;
-        void main() {
-          float across = 1.0 - abs(vUv.y - 0.5) * 2.0;
-          float head = smoothstep(uReveal, uReveal - 0.08, vUv.x);
-          float tail = smoothstep(0.0, 0.35, vUv.x);
-          vec3 c = mix(vec3(0.5, 1.2, 3.0), vec3(3.0), pow(across, 3.0));
-          gl_FragColor = vec4(c, across * head * tail * uAlpha);
-        }`,
-      uniforms: { uReveal: { value: 0 }, uAlpha: { value: 1 } },
-      transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
-    });
+    const mat = slashLineMaterial();
     const mesh = new THREE.Mesh(geo, mat);
     // Long axis along the swipe, facing the camera.
     const z = c.cut.ray.clone().negate();
@@ -1333,34 +1385,18 @@ export class Spells {
     group.position.copy(pos);
 
     // Pitch-black event horizon core (fog: false so it stays deep Interstellar ink-black!)
-    const coreMat = new THREE.MeshBasicMaterial({ color: 0x000000, fog: false });
+    const coreMat = holeCoreMaterial();
     const core = new THREE.Mesh(new THREE.SphereGeometry(1.48, 28, 20), coreMat);
     core.renderOrder = 15;
     group.add(core);
 
     // Glowing Fresnel photon rim shell around event horizon
-    const rimMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(2.4, 1.1, 4.4),
-      transparent: true,
-      opacity: 0.42,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      fog: false,
-      side: THREE.BackSide,
-    });
+    const rimMat = holeRimMaterial();
     const rim = new THREE.Mesh(new THREE.SphereGeometry(1.78, 24, 16), rimMat);
     group.add(rim);
 
     // Swirling GLSL Relativistic Accretion Disk!
-    const diskMat = new THREE.ShaderMaterial({
-      vertexShader: SLASH_VERT,
-      fragmentShader: ACCRETION_FRAG,
-      uniforms: { uTime: { value: 0 }, uAlpha: { value: 1 } },
-      transparent: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      side: THREE.DoubleSide,
-    });
+    const diskMat = accretionMaterial();
     const disk = new THREE.Mesh(new THREE.PlaneGeometry(8.6, 8.6), diskMat);
     disk.rotation.set(Math.PI * 0.42, 0.15, 0);
     disk.renderOrder = 14;

@@ -50,6 +50,9 @@ export function applyTrim(material: THREE.MeshStandardMaterial): void {
         #ifdef USE_INSTANCING
           trM = trM * instanceMatrix;
         #endif
+        #ifdef USE_BATCHING
+          trM = trM * batchingMatrix;
+        #endif
         vTrPos = (trM * vec4(transformed, 1.0)).xyz;
         mat3 trN = mat3(trM);
         vTrNormal = mat3(cross(trN[1], trN[2]), cross(trN[2], trN[0]), cross(trN[0], trN[1])) * objectNormal;`);

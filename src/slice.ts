@@ -131,8 +131,14 @@ const restingCut = new THREE.MeshStandardMaterial({ color: 0x5b4a40, roughness: 
 /** A material for the caps of one cut; it glows and cools over ~2 s. */
 export function freshCutMaterial(hot = new THREE.Color(1.0, 0.42, 0.12)): THREE.MeshStandardMaterial {
   const m = new THREE.MeshStandardMaterial({ color: 0x5b4a40, roughness: 0.9, emissive: hot, emissiveIntensity: 2.4, side: THREE.DoubleSide });
+  m.userData['cutGlow'] = true;
   coolingCuts.push({ m, t: 0 });
   return m;
+}
+
+/** Whether `m` is the cap material of one cut (see freshCutMaterial). */
+export function isCutGlow(m: THREE.Material): boolean {
+  return m.userData['cutGlow'] === true;
 }
 
 /** Cool every fresh cut down; call once per frame. */
@@ -500,13 +506,18 @@ export function hullPoints(all: Part[], max = 64): Float32Array {
   // A leafy piece holding only a twig collides with its leaves too, so it does not sink into the ground.
   const parts = solid.length < all.length && solid.length && vertexCount(solid) >= 12
     && boundsOf(solid).getSize(new THREE.Vector3()).length() > 0.4 * boundsOf(all).getSize(new THREE.Vector3()).length() ? solid : all;
-  const best = HULL_DIRS.map(() => ({ d: -Infinity, x: 0, y: 0, z: 0 }));
   const pts: number[] = [];
   const total = vertexCount(parts);
   const stride = Math.max(1, Math.floor(total / max));
   // Big pieces (a house half is ~30k vertices) search their extremes over an even subset of
   // vertices: the hull barely changes, and the search no longer stalls the frame that breaks them.
   const scan = Math.max(1, Math.floor(total / HULL_SCAN));
+  // HULL_DIRS[25 - j] is -HULL_DIRS[j], so one dot product per pair finds both extremes: the
+  // farthest point along the opposite direction is the one with the smallest dot here. Zero
+  // components are left out of the sums; the values and the first-wins ties are what the full
+  // 26-direction search gives.
+  const n3 = HULL_N3, n2 = HULL_N2, s3 = -HULL_N3, s2 = -HULL_N2;
+  const hi = HULL_HI.fill(-Infinity), lo = HULL_LO.fill(Infinity), at = HULL_AT;
   let i = 0;
   for (const p of parts) {
     const pos = p.geometry.getAttribute('position').array as Float32Array;
@@ -514,27 +525,102 @@ export function hullPoints(all: Part[], max = 64): Float32Array {
       const x = pos[k]!, y = pos[k + 1]!, z = pos[k + 2]!;
       if (i % stride === 0) pts.push(x, y, z);
       if (scan > 1 && i % scan !== 0) continue;
-      for (let j = 0; j < HULL_DIRS.length; j++) {
-        const dir = HULL_DIRS[j]!, d = x * dir.x + y * dir.y + z * dir.z;
-        const b = best[j]!;
-        if (d > b.d) { b.d = d; b.x = x; b.y = y; b.z = z; }
-      }
+      let d: number;
+      d = x * n3 + y * n3 + z * n3;
+      if (d > hi[0]!) { hi[0] = d; at[0] = x; at[1] = y; at[2] = z; }
+      if (d < lo[0]!) { lo[0] = d; at[75] = x; at[76] = y; at[77] = z; }
+      d = x * n2 + y * n2;
+      if (d > hi[1]!) { hi[1] = d; at[3] = x; at[4] = y; at[5] = z; }
+      if (d < lo[1]!) { lo[1] = d; at[72] = x; at[73] = y; at[74] = z; }
+      d = x * n3 + y * n3 + z * s3;
+      if (d > hi[2]!) { hi[2] = d; at[6] = x; at[7] = y; at[8] = z; }
+      if (d < lo[2]!) { lo[2] = d; at[69] = x; at[70] = y; at[71] = z; }
+      d = x * n2 + z * n2;
+      if (d > hi[3]!) { hi[3] = d; at[9] = x; at[10] = y; at[11] = z; }
+      if (d < lo[3]!) { lo[3] = d; at[66] = x; at[67] = y; at[68] = z; }
+      d = -x;
+      if (d > hi[4]!) { hi[4] = d; at[12] = x; at[13] = y; at[14] = z; }
+      if (d < lo[4]!) { lo[4] = d; at[63] = x; at[64] = y; at[65] = z; }
+      d = x * n2 + z * s2;
+      if (d > hi[5]!) { hi[5] = d; at[15] = x; at[16] = y; at[17] = z; }
+      if (d < lo[5]!) { lo[5] = d; at[60] = x; at[61] = y; at[62] = z; }
+      d = x * n3 + y * s3 + z * n3;
+      if (d > hi[6]!) { hi[6] = d; at[18] = x; at[19] = y; at[20] = z; }
+      if (d < lo[6]!) { lo[6] = d; at[57] = x; at[58] = y; at[59] = z; }
+      d = x * n2 + y * s2;
+      if (d > hi[7]!) { hi[7] = d; at[21] = x; at[22] = y; at[23] = z; }
+      if (d < lo[7]!) { lo[7] = d; at[54] = x; at[55] = y; at[56] = z; }
+      d = x * n3 + y * s3 + z * s3;
+      if (d > hi[8]!) { hi[8] = d; at[24] = x; at[25] = y; at[26] = z; }
+      if (d < lo[8]!) { lo[8] = d; at[51] = x; at[52] = y; at[53] = z; }
+      d = y * n2 + z * n2;
+      if (d > hi[9]!) { hi[9] = d; at[27] = x; at[28] = y; at[29] = z; }
+      if (d < lo[9]!) { lo[9] = d; at[48] = x; at[49] = y; at[50] = z; }
+      d = -y;
+      if (d > hi[10]!) { hi[10] = d; at[30] = x; at[31] = y; at[32] = z; }
+      if (d < lo[10]!) { lo[10] = d; at[45] = x; at[46] = y; at[47] = z; }
+      d = y * n2 + z * s2;
+      if (d > hi[11]!) { hi[11] = d; at[33] = x; at[34] = y; at[35] = z; }
+      if (d < lo[11]!) { lo[11] = d; at[42] = x; at[43] = y; at[44] = z; }
+      d = -z;
+      if (d > hi[12]!) { hi[12] = d; at[36] = x; at[37] = y; at[38] = z; }
+      if (d < lo[12]!) { lo[12] = d; at[39] = x; at[40] = y; at[41] = z; }
     }
   }
   // Neighbouring directions often share an extreme vertex; repeated points only trouble the hull builder.
   const extremes: number[] = [];
-  for (const b of best) {
-    if (b.d === -Infinity) continue;
+  for (let j = 0; j < 26; j++) {
+    if ((j < 13 ? hi[j]! : lo[25 - j]!) === (j < 13 ? -Infinity : Infinity)) continue;
+    const bx = at[j * 3]!, by = at[j * 3 + 1]!, bz = at[j * 3 + 2]!;
     let seen = false;
-    for (let k = 0; k < extremes.length && !seen; k += 3) seen = extremes[k] === b.x && extremes[k + 1] === b.y && extremes[k + 2] === b.z;
-    if (!seen) extremes.push(b.x, b.y, b.z);
+    for (let k = 0; k < extremes.length && !seen; k += 3) seen = extremes[k] === bx && extremes[k + 1] === by && extremes[k + 2] === bz;
+    if (!seen) extremes.push(bx, by, bz);
   }
   pts.push(...extremes);
   return new Float32Array(pts);
 }
 
+const HULL_N3 = HULL_DIRS[0]!.x, HULL_N2 = HULL_DIRS[1]!.x;
+const HULL_HI = new Float64Array(13), HULL_LO = new Float64Array(13), HULL_AT = new Float64Array(78);
+
 export function translateParts(parts: Part[], by: THREE.Vector3): void {
-  for (const p of parts) p.geometry.translate(by.x, by.y, by.z);
+  for (const p of parts) translateGeometry(p.geometry, by.x, by.y, by.z);
+}
+
+const TR_M = new THREE.Matrix4(), TR_N = new THREE.Matrix3();
+const plainVec3 = (a: THREE.BufferAttribute | THREE.InterleavedBufferAttribute | undefined): a is THREE.BufferAttribute =>
+  !!a && !(a as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute && a.itemSize === 3 && !a.normalized && a.array instanceof Float32Array;
+
+/**
+ * `geometry.translate(x, y, z)`, bit for bit, without three's Vector3 round trip per vertex: the
+ * same matrix, the same arithmetic in the same order, and the normals renormalised as it does.
+ */
+export function translateGeometry(g: THREE.BufferGeometry, x: number, y: number, z: number): void {
+  const pos = g.getAttribute('position'), nrm = g.getAttribute('normal');
+  if (!plainVec3(pos) || (nrm && !plainVec3(nrm)) || g.getAttribute('tangent')) { g.translate(x, y, z); return; }
+  const m = TR_M.makeTranslation(x, y, z).elements;
+  const a = pos.array as Float32Array;
+  for (let i = 0, l = pos.count * 3; i < l; i += 3) {
+    const px = a[i]!, py = a[i + 1]!, pz = a[i + 2]!;
+    const w = 1 / (m[3]! * px + m[7]! * py + m[11]! * pz + m[15]!);
+    a[i] = (m[0]! * px + m[4]! * py + m[8]! * pz + m[12]!) * w;
+    a[i + 1] = (m[1]! * px + m[5]! * py + m[9]! * pz + m[13]!) * w;
+    a[i + 2] = (m[2]! * px + m[6]! * py + m[10]! * pz + m[14]!) * w;
+  }
+  pos.needsUpdate = true;
+  if (nrm) {
+    const e = TR_N.getNormalMatrix(TR_M).elements;
+    const b = nrm.array as Float32Array;
+    for (let i = 0, l = nrm.count * 3; i < l; i += 3) {
+      const nx = b[i]!, ny = b[i + 1]!, nz = b[i + 2]!;
+      const vx = e[0]! * nx + e[3]! * ny + e[6]! * nz, vy = e[1]! * nx + e[4]! * ny + e[7]! * nz, vz = e[2]! * nx + e[5]! * ny + e[8]! * nz;
+      const k = 1 / (Math.sqrt(vx * vx + vy * vy + vz * vz) || 1);
+      b[i] = vx * k; b[i + 1] = vy * k; b[i + 2] = vz * k;
+    }
+    nrm.needsUpdate = true;
+  }
+  if (g.boundingBox !== null) g.computeBoundingBox();
+  if (g.boundingSphere !== null) g.computeBoundingSphere();
 }
 
 const doubleSided = new Map<string, THREE.Material>();
@@ -550,16 +636,4 @@ export function shardMaterial(m: THREE.Material): THREE.Material {
     doubleSided.set(m.uuid, d);
   }
   return d;
-}
-
-export function meshOfParts(parts: Part[], castShadow = true): THREE.Group {
-  const g = new THREE.Group();
-  for (const p of parts) {
-    if (!p.geometry.boundingSphere) p.geometry.computeBoundingSphere();
-    const m = new THREE.Mesh(p.geometry, shardMaterial(p.material));
-    m.castShadow = castShadow;
-    m.receiveShadow = true;
-    g.add(m);
-  }
-  return g;
 }

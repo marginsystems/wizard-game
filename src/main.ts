@@ -213,7 +213,7 @@ async function main(): Promise<void> {
     for (const o of kit.values()) collect(o);
     if (town.windmillRotor) collect(town.windmillRotor);
     collect(creatures.group); // the stone guardian shatters into chunks too
-    chunks.prewarm(renderer, scene, camera, mats, () => post.composer.render(0), fx.warmMaterials());
+    chunks.prewarm(renderer, scene, camera, mats, () => post.composer.render(0), [...fx.warmMaterials(), ...spells.warmMaterials()]);
   }
   progress(1, 'Ready to cast');
   const loading = $('loading');
@@ -389,6 +389,8 @@ async function main(): Promise<void> {
     tracker,
     teleport: (x: number, z: number) => { player.position.set(x, heightAt(x, z) + 1.5, z); },
     start: (hand: boolean) => begin(hand),
+    pinResolution: (r: number | null) => pinResolution(r),
+    resolution: () => dpr,
   };
 
   addEventListener('resize', () => {
@@ -434,8 +436,19 @@ async function main(): Promise<void> {
   };
   // Adaptive resolution: if frames run long for a second, render fewer pixels; recover when there is headroom.
   let dpr = MAX_DPR, slowFor = 0, fastFor = 0;
+  // Test hook: hold the render resolution fixed so a performance harness compares like with like.
+  let pinnedDpr: number | null = null;
+  const pinResolution = (r: number | null): void => {
+    pinnedDpr = r;
+    slowFor = fastFor = 0;
+    if (r === null || r === dpr) return;
+    dpr = r;
+    renderer.setPixelRatio(dpr);
+    renderer.setSize(innerWidth, innerHeight);
+    post.resize(innerWidth, innerHeight);
+  };
   const adaptResolution = (raw: number): void => {
-    if (document.hidden) return;
+    if (document.hidden || pinnedDpr !== null) return;
     if (raw > 1 / 52) { slowFor += raw; fastFor = 0; } else if (raw < 1 / 75) { fastFor += raw; slowFor = 0; } else { slowFor = fastFor = 0; }
     const next = slowFor > 1 ? Math.max(0.7, dpr - 0.15) : fastFor > 4 ? Math.min(MAX_DPR, dpr + 0.1) : dpr;
     if (next !== dpr) {
@@ -826,6 +839,7 @@ async function main(): Promise<void> {
     fx.smoke.setViewportHeight(renderer.domElement.height);
     // Amortize shadow map renders to every 2nd frame: halves shadow GPU cost with zero visible lag!
     if ((frameCount++ & 1) === 0) renderer.shadowMap.needsUpdate = true;
+    chunks.draw();
     post.composer.render(dt);
     input.endFrame();
     requestAnimationFrame(frame);

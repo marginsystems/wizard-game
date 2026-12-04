@@ -48,22 +48,70 @@ export const STREAM: ReadonlyArray<Pt> = spline([
 export const STREAM_HALF_WIDTH = 2.6;
 export const WATER_RIBBON_HALF_WIDTH = STREAM_HALF_WIDTH + 1.0;
 
-function distToSegment(px: number, pz: number, ax: number, az: number, bx: number, bz: number): { d: number; t: number } {
-  const dx = bx - ax, dz = bz - az;
-  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / (dx * dx + dz * dz)));
-  const x = ax + dx * t - px, z = az + dz * t - pz;
-  return { d: Math.hypot(x, z), t };
+/**
+ * The segments of some polylines, with a lazily built grid that lists, for each cell, the
+ * only segments that can be nearest to a point in it. Every terrain vertex asks for its
+ * distance to the stream and the paths (several times), and scanning all ~400 segments
+ * each time was most of the terrain build.
+ *
+ * The answer is exactly the full scan's: a cell keeps every segment whose distance to some
+ * point of the cell could come within 1e-6 m of the nearest one, and the kept segments are
+ * scanned in their original order with the same arithmetic. Every point of a cell lies within
+ * the half-diagonal h of its centre, so its nearest segment is no farther than m + h, where m
+ * is the nearest centre distance; a segment whose centre distance exceeds m + 2h is farther
+ * than that from every point of the cell, so it is never the nearest. A cell's list is drawn
+ * from the list of the coarse cell around it (4x4 cells), which by the same argument holds
+ * every segment that can be nearest anywhere in it.
+ */
+interface SegmentGrid { ax: Float64Array; az: Float64Array; bx: Float64Array; bz: Float64Array; all: Int32Array; cells: Map<number, Int32Array>; coarse: Map<number, Int32Array> }
+const GRID_CELL = 8;
+
+function segmentGrid(lines: ReadonlyArray<ReadonlyArray<Pt>>): SegmentGrid {
+  const ax: number[] = [], az: number[] = [], bx: number[] = [], bz: number[] = [];
+  for (const line of lines) for (let i = 0; i < line.length - 1; i++) {
+    ax.push(line[i]![0]); az.push(line[i]![1]); bx.push(line[i + 1]![0]); bz.push(line[i + 1]![1]);
+  }
+  return { ax: Float64Array.from(ax), az: Float64Array.from(az), bx: Float64Array.from(bx), bz: Float64Array.from(bz), all: Int32Array.from(ax.keys()), cells: new Map(), coarse: new Map() };
 }
 
-export function pathDistance(x: number, z: number): number {
-  let best = Infinity;
-  for (const path of PATHS) {
-    for (let i = 0; i < path.length - 1; i++) {
-      const a = path[i]!, b = path[i + 1]!;
-      if (Math.abs(x - a[0]) > best + 3 && Math.abs(x - b[0]) > best + 3) continue;
-      best = Math.min(best, distToSegment(x, z, a[0], a[1], b[0], b[1]).d);
-    }
+function segDist(g: SegmentGrid, i: number, px: number, pz: number): number {
+  const ax = g.ax[i]!, az = g.az[i]!, dx = g.bx[i]! - ax, dz = g.bz[i]! - az;
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / (dx * dx + dz * dz)));
+  return Math.hypot(ax + dx * t - px, az + dz * t - pz);
+}
+
+/** Of the segments `from` (ascending), those that can be nearest somewhere in the square cell (cx, cz) of side `size`. */
+function cellSegments(g: SegmentGrid, from: Int32Array, cx: number, cz: number, size: number): Int32Array {
+  const mx = (cx + 0.5) * size, mz = (cz + 0.5) * size, half = Math.SQRT1_2 * size;
+  const d = new Float64Array(from.length);
+  let m = Infinity;
+  for (let k = 0; k < from.length; k++) { d[k] = segDist(g, from[k]!, mx, mz); if (d[k]! < m) m = d[k]!; }
+  const keep: number[] = [];
+  for (let k = 0; k < from.length; k++) if (d[k]! <= m + 2 * half + 1e-6) keep.push(from[k]!);
+  return Int32Array.from(keep);
+}
+
+/** Indices (ascending) of the segments that can be nearest to (x, z). */
+function nearSegments(g: SegmentGrid, x: number, z: number): Int32Array {
+  const cx = Math.floor(x / GRID_CELL), cz = Math.floor(z / GRID_CELL);
+  const key = cx * 65536 + cz;
+  let list = g.cells.get(key);
+  if (!list) {
+    const qx = Math.floor(cx / 4), qz = Math.floor(cz / 4), qkey = qx * 65536 + qz;
+    let coarse = g.coarse.get(qkey);
+    if (!coarse) { coarse = cellSegments(g, g.all, qx, qz, GRID_CELL * 4); g.coarse.set(qkey, coarse); }
+    list = cellSegments(g, coarse, cx, cz, GRID_CELL);
+    g.cells.set(key, list);
   }
+  return list;
+}
+
+const PATH_GRID = segmentGrid(PATHS);
+
+export function pathDistance(x: number, z: number): number {
+  const g = PATH_GRID;
+  let best = Infinity;
+  for (const i of nearSegments(g, x, z)) best = Math.min(best, segDist(g, i, x, z));
   return best;
 }
 
@@ -96,14 +144,17 @@ const STREAM_LEVEL: number[] = (() => {
   return sm.map((v) => v - 0.35);
 })();
 
+const STREAM_GRID = segmentGrid([STREAM]);
+
 /** Distance to the stream's centre line and the water level there. */
 export function streamInfo(x: number, z: number): { d: number; level: number } {
+  const g = STREAM_GRID;
   let best = Infinity, level = 0;
-  for (let i = 0; i < STREAM.length - 1; i++) {
-    const a = STREAM[i]!, b = STREAM[i + 1]!;
-    if (Math.abs(x - a[0]) > best + 4 && Math.abs(x - b[0]) > best + 4) continue;
-    const r = distToSegment(x, z, a[0], a[1], b[0], b[1]);
-    if (r.d < best) { best = r.d; level = STREAM_LEVEL[i]! + (STREAM_LEVEL[i + 1]! - STREAM_LEVEL[i]!) * r.t; }
+  for (const i of nearSegments(g, x, z)) {
+    const ax = g.ax[i]!, az = g.az[i]!, dx = g.bx[i]! - ax, dz = g.bz[i]! - az;
+    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz)));
+    const d = Math.hypot(ax + dx * t - x, az + dz * t - z);
+    if (d < best) { best = d; level = STREAM_LEVEL[i]! + (STREAM_LEVEL[i + 1]! - STREAM_LEVEL[i]!) * t; }
   }
   return { d: best, level };
 }

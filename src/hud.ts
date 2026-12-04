@@ -21,6 +21,8 @@ export class Hud {
   private comboNum = this.comboEl.querySelector<HTMLElement>('.num')!;
   private comboCount = 0;
   private comboUntil = 0;
+  /** Breaks land many times a frame in a big blast; the counter pops once per frame for all of them. */
+  private comboPop = false;
   private crosshair = document.getElementById('crosshair')!;
   private bossBar = document.getElementById('boss-bar')!;
   private bossPips = [...document.querySelectorAll<HTMLElement>('#boss-bar .boss-pips i')];
@@ -153,16 +155,18 @@ export class Hud {
     if (now > this.comboUntil) this.comboCount = 0;
     this.comboCount += pieces;
     this.comboUntil = now + 2.4;
-    if (this.comboCount >= 4) {
+    if (this.comboCount >= 4) this.comboPop = true;
+  }
+
+  update(now: number): void {
+    if (this.comboPop) {
+      this.comboPop = false;
       this.comboNum.textContent = `${this.comboCount}`;
       this.comboEl.classList.add('on');
       this.comboEl.classList.remove('pop');
       void this.comboEl.offsetWidth;
       this.comboEl.classList.add('pop');
     }
-  }
-
-  update(now: number): void {
     for (const s of this.slots.values()) {
       const k = Math.max(0, (s.until - now) / s.total);
       s.cool.style.transform = `scaleY(${k})`;

@@ -31,6 +31,8 @@ export class Ground {
   private pos: THREE.BufferAttribute;
   private colour: THREE.BufferAttribute;
   private far: THREE.BufferAttribute;
+  /** Grid range [i0, j0, i1, j1] every crater and trench since the last reset has touched. */
+  private dirty: [number, number, number, number] | null = null;
 
   constructor(private physics: Physics, private terrain: Terrain) {
     const geo = terrain.mesh.geometry as THREE.BufferGeometry;
@@ -78,14 +80,14 @@ export class Ground {
       // Replay the kept craters and the new one, then finish the whole terrain once.
       const keep = craters.slice(1);
       this.restore();
-      for (const k of keep) { craters.push(k); this.apply(k); }
+      for (const k of keep) { craters.push(k); this.mark(this.apply(k)); }
       craters.push(c);
-      this.apply(c);
+      this.mark(this.apply(c));
       this.finish(0, 0, TERRAIN_SEGMENTS, TERRAIN_SEGMENTS);
       return;
     }
     craters.push(c);
-    this.finish(...this.apply(c));
+    this.finish(...this.mark(this.apply(c)));
   }
 
   /** Carve an earth-rending Cleave trench directly through the ground along segment A->B! */
@@ -95,22 +97,49 @@ export class Ground {
       const keepC = craters.slice();
       const keepS = slashes.slice(1);
       this.restore();
-      for (const k of keepC) { craters.push(k); this.apply(k); }
-      for (const k of keepS) { slashes.push(k); this.applySlash(k); }
+      for (const k of keepC) { craters.push(k); this.mark(this.apply(k)); }
+      for (const k of keepS) { slashes.push(k); this.mark(this.applySlash(k)); }
       slashes.push(s);
-      this.applySlash(s);
+      this.mark(this.applySlash(s));
       this.finish(0, 0, TERRAIN_SEGMENTS, TERRAIN_SEGMENTS);
       return;
     }
     slashes.push(s);
-    this.finish(...this.applySlash(s));
+    this.finish(...this.mark(this.applySlash(s)));
   }
 
   /** Fill every crater and Cleave trench back in. */
   reset(): void {
     if (craters.length === 0 && slashes.length === 0) return;
-    this.restore();
-    this.finish(0, 0, TERRAIN_SEGMENTS, TERRAIN_SEGMENTS);
+    const d = this.dirty;
+    this.dirty = null;
+    if (!d) {
+      this.restore();
+      this.finish(0, 0, TERRAIN_SEGMENTS, TERRAIN_SEGMENTS);
+      return;
+    }
+    // Only the dug range ever left the layout ground: put that back and finish just it (the
+    // normals one vertex around it follow), which matches restoring and finishing the whole grid.
+    craters.length = 0;
+    slashes.length = 0;
+    const [i0, j0, i1, j1] = d;
+    const pos = this.pos.array as Float32Array, col = this.colour.array as Float32Array, far = this.far.array as Float32Array;
+    const field = this.terrain.field;
+    for (let j = j0; j <= j1; j++) {
+      const a = j * RES + i0, b = j * RES + i1 + 1;
+      for (let v = a; v < b; v++) pos[v * 3 + 1] = this.baseY[v]!;
+      col.set(this.baseColour.subarray(a * 3, b * 3), a * 3);
+      far.set(this.baseFar.subarray(a * 3, b * 3), a * 3);
+      field.set(this.baseField.subarray(a * 2, b * 2), a * 2);
+    }
+    this.finish(i0, j0, i1, j1);
+    (this.terrain.mesh.geometry as THREE.BufferGeometry).computeBoundingSphere();
+  }
+
+  private mark(r: [number, number, number, number]): [number, number, number, number] {
+    const d = this.dirty;
+    this.dirty = d ? [Math.min(d[0], r[0]), Math.min(d[1], r[1]), Math.max(d[2], r[2]), Math.max(d[3], r[3])] : [...r];
+    return r;
   }
 
   /** Back to the layout ground (heights, colours, grass), without finishing. */
