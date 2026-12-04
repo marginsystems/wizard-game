@@ -43,6 +43,12 @@ const tmp = new THREE.Vector3();
 const tmp2 = new THREE.Vector3();
 /** Milliseconds one blast may spend shattering loose rubble (see breakChunks). */
 const RUBBLE_BREAK_BUDGET_MS = 6;
+/**
+ * Carving a building (six exact cuts through ~30k vertices, then the pieces' hulls) takes ~10 ms,
+ * and a Zenith carves up to six at once: an 85 ms frame. Carves past this budget wait for the next
+ * frames, a frame's budget at a time; the blast's hit-stop covers the few frames that takes.
+ */
+const CARVE_BUDGET_MS = 10;
 
 export const SPELL_INFO: Record<SpellKind, { name: string; colour: string; cooldown: number }> = {
   cleave: { name: 'Cleave', colour: '#8fd8ff', cooldown: 0.28 },
@@ -280,6 +286,8 @@ export class Spells {
   /** Fired when the player pushes Force Push through a Black Hole or walks into it -> warp to another planet! */
   onBlackHoleWarp: ((pos: THREE.Vector3, swallowed: number) => void) | null = null;
   private active: Active[] = [];
+  /** Building carves waiting for a frame with budget left (see CARVE_BUDGET_MS). */
+  private carves: (() => void)[] = [];
   private arc = arcGeometry(2.1, 3.3, Math.PI * 0.95);
   private meteorRock: THREE.Object3D;
   private activeHole: { pos: THREE.Vector3; swallowed: number; triggerWarp(): void; close(): void } | null = null;
@@ -417,7 +425,13 @@ export class Spells {
     return this.activeHole ? this.activeHole.pos : null;
   }
 
+  /** Drop carves still waiting (the valley is being rebuilt). */
+  cancelCarves(): void { this.carves.length = 0; }
+
   update(dt: number): void {
+    // Carves queued earlier first: ones queued by this frame's blasts wait for the next frame.
+    const start = performance.now();
+    while (this.carves.length && performance.now() - start < CARVE_BUDGET_MS) this.carves.shift()!();
     this.active = this.active.filter((a) => a.update(dt));
   }
 
@@ -636,6 +650,7 @@ export class Spells {
   /** Blow chunks apart around a point: big ones get a hole carved out, small ones shatter. */
   private breakChunks(at: THREE.Vector3, radius: number, hole: THREE.Vector3, burst: number, maxCarves: number): void {
     let carves = 0;
+    const deferFrom = this.carves.length;
     // Nearest first, so the pieces that matter break; once the blast has spent its time budget on
     // breaking, the rest of the rubble is thrown instead of shattered (dozens of shatters of
     // earlier rubble used to stack up in the one frame a meteor landed).
@@ -654,7 +669,11 @@ export class Spells {
       if (ch.extent > 3.5) {
         if (carves >= maxCarves) continue;
         carves++;
-        this.chunks.carve(ch, at, hole, Math.random() * Math.PI, dv.multiplyScalar(0.4), burst, Math.round(5 + hole.length() * 0.8));
+        const yaw = Math.random() * Math.PI, count = Math.round(5 + hole.length() * 0.8);
+        const carve = (): void => { if (ch.alive) this.chunks.carve(ch, at, hole, yaw, dv.multiplyScalar(0.4), burst, count); };
+        // The nearest building breaks now; the rest within this frame's budget, then over the next frames.
+        if (this.carves.length === deferFrom && (carves === 1 || performance.now() - start < CARVE_BUDGET_MS)) carve();
+        else this.carves.push(carve);
       } else if (ch.extent > 0.6 && fall > 0.35 && Math.random() < 0.7 && performance.now() - start < RUBBLE_BREAK_BUDGET_MS) {
         this.chunks.shatter(ch, at, 3, dv, burst * 0.4);
       } else {
