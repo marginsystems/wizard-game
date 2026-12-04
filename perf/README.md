@@ -54,7 +54,7 @@ An A/B verdict is `B BETTER` only when every B run beats every A run and the med
 
 Newest first: the target, the data that pointed at it, the change, the A/B result.
 
-### Zenith carves spread over frames (CARVE)
+### Zenith carves spread over frames (50b6dd2)
 - **Data:** `perf/probes/frame-parts.mjs` (wall time per subsystem in each long frame) put Zenith's ~117 ms impact frame in `spells.update` 84 ms → `breakChunks` 71 → `chunks.carve` 69, of which `spawn` was 32. A Zenith carves up to six buildings in that one frame.
 - **Change:** the nearest building is carved at once; further carves run while the blast is under a 10 ms budget, and the rest are queued and run at the start of later frames, 10 ms a frame. Queued carves are dropped on reset and on planet warp.
 - **A/B:** zenith worst went 85 → 67 ms and blocking 50 → 25 ms; allspells worst 85 → 67 ms and blocking 78 → 30 ms; bolt worst 50 → 33 ms. All are B BETTER. Bolt p99 went 18 → 33 ms because its second carve now gets its own frame. Cleave and fireball p95 also came out about 1 ms worse; cleave never carves, so that is noise across ~100 metrics compared 3 against 3.
