@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { RAPIER, type Body, type Physics } from './physics.ts';
 import { ChunkBatches, type Slot } from './chunk-batches.ts';
-import { type Part, boundsOf, freshCutMaterial, hullPoints, isCard, partsByMaterial, partsOf, restingCutMaterial, shardMaterial, shatterParts, splitParts, translateGeometry, vertexCount } from './slice.ts';
+import { type Part, boundsOf, computeSphere, freshCutMaterial, hullPoints, isCard, partsByMaterial, partsOf, restingCutMaterial, shardMaterial, shatterParts, splitParts, translateGeometry, vertexCount } from './slice.ts';
 import type { Effects } from './fx/effects.ts';
 import type { Sfx } from './audio.ts';
 import { heightAt } from './world/terrain.ts';
@@ -86,6 +86,8 @@ export interface SpawnOptions {
    * them as they are instead of copying every vertex of them again.
    */
   owned?: boolean;
+  /** The bounds of `parts`, when the caller has already worked them out. */
+  bounds?: THREE.Box3;
 }
 
 const up = new THREE.Vector3(0, 1, 0);
@@ -206,13 +208,14 @@ export class Chunks {
       size = prep.size.clone();
     } else {
       own = partsByMaterial(parts, !o.owned);
-      const box = boundsOf(own);
+      // Cut and carve already measured these parts; the box is reused when they come through as they are.
+      const box = own === parts && o.bounds ? o.bounds : boundsOf(own);
       c = box.getCenter(new THREE.Vector3());
       for (const p of own) translateGeometry(p.geometry, -c.x, -c.y, -c.z);
       extent = box.getSize(new THREE.Vector3()).length();
       size = box.getSize(new THREE.Vector3());
       radius = 0;
-      for (const p of own) { p.geometry.computeBoundingSphere(); radius = Math.max(radius, p.geometry.boundingSphere!.center.length() + p.geometry.boundingSphere!.radius); }
+      for (const p of own) { computeSphere(p.geometry); radius = Math.max(radius, p.geometry.boundingSphere!.center.length() + p.geometry.boundingSphere!.radius); }
     }
     const pos = new THREE.Vector3(), rot = new THREE.Quaternion(), scl = new THREE.Vector3();
     frame.decompose(pos, rot, scl);
@@ -277,7 +280,7 @@ export class Chunks {
     const centre = box.getCenter(new THREE.Vector3());
     for (const p of own) translateGeometry(p.geometry, -centre.x, -centre.y, -centre.z);
     let radius = 0;
-    for (const p of own) { p.geometry.computeBoundingSphere(); radius = Math.max(radius, p.geometry.boundingSphere!.center.length() + p.geometry.boundingSphere!.radius); }
+    for (const p of own) { computeSphere(p.geometry); radius = Math.max(radius, p.geometry.boundingSphere!.center.length() + p.geometry.boundingSphere!.radius); }
     const prep: Prepared = { parts: own, centre, size: box.getSize(new THREE.Vector3()), extent: box.getSize(new THREE.Vector3()).length(), radius, hull: hullPoints(own, 48) };
     this.prepared.set(parts, prep);
     return prep;
@@ -337,15 +340,15 @@ export class Chunks {
     return s.lv.clone().add(s.av.clone().cross(p.clone().sub(s.t)));
   }
 
-  private grounded(parts: Part[], frame: THREE.Matrix4): boolean {
-    const box = boundsOf(parts).applyMatrix4(frame);
+  private grounded(parts: Part[], frame: THREE.Matrix4, bounds?: THREE.Box3): boolean {
+    const box = (bounds ? bounds.clone() : boundsOf(parts)).applyMatrix4(frame);
     const c = box.getCenter(new THREE.Vector3());
     const ground = Math.min(heightAt(c.x, c.z), heightAt(box.min.x, box.min.z), heightAt(box.max.x, box.max.z));
     return box.min.y < ground + 0.45;
   }
 
-  private volume(parts: Part[]): number {
-    const s = boundsOf(parts).getSize(new THREE.Vector3());
+  private volume(bounds: THREE.Box3): number {
+    const s = bounds.getSize(new THREE.Vector3());
     return Math.max(1e-4, s.x * s.y * s.z);
   }
 
@@ -368,8 +371,9 @@ export class Chunks {
     this.retire(c);
     const n = plane.normal;
     const out: Chunk[] = [];
-    const va = this.volume(a), vb = this.volume(b);
-    const aGround = c.fixed && this.grounded(a, frame), bGround = c.fixed && this.grounded(b, frame);
+    const boxA = boundsOf(a), boxB = boundsOf(b);
+    const va = this.volume(boxA), vb = this.volume(boxB);
+    const aGround = c.fixed && this.grounded(a, frame, boxA), bGround = c.fixed && this.grounded(b, frame, boxB);
     const horizontal = Math.abs(n.y) > 0.55;
     // Which halves stay planted.
     let aFixed = false, bFixed = false;
@@ -385,8 +389,7 @@ export class Chunks {
       }
     }
     const centreOfMass = sn.t;
-    for (const [parts, sign, fixed, vol] of [[a, 1, aFixed, va], [b, -1, bFixed, vb]] as const) {
-      const box = boundsOf(parts);
+    for (const [parts, sign, fixed, vol, box] of [[a, 1, aFixed, va, boxA], [b, -1, bFixed, vb, boxB]] as const) {
       const mid = box.getCenter(new THREE.Vector3()).applyMatrix4(frame);
       const inherit = this.pointVelocity(sn, mid);
       // Big pieces get a gentler shove; small ones fly.
@@ -421,7 +424,7 @@ export class Chunks {
         fixed, stuff: c.stuff, colour: c.colour, owner: c.owner, gen: c.gen + 1, vel, angvel,
         slip: c.fixed && !fixed ? 1.15 : 0,
         hang: shouldHang ? 0.18 : 0,
-        owned: true,
+        owned: true, bounds: box,
       }));
     }
     // Sparks and dust along the ENTIRE cut seam (not just a single center point).
@@ -484,7 +487,8 @@ export class Chunks {
   }
 
   private spawnFlying(c: Chunk, sn: Snap, parts: Part[], frame: THREE.Matrix4, from: THREE.Vector3, dv: THREE.Vector3, burst: number): Chunk {
-    const mid = boundsOf(parts).getCenter(new THREE.Vector3()).applyMatrix4(frame);
+    const bounds = boundsOf(parts);
+    const mid = bounds.getCenter(new THREE.Vector3()).applyMatrix4(frame);
     const out = mid.clone().sub(from);
     const d = out.length();
     out.normalize();
@@ -497,7 +501,7 @@ export class Chunks {
     // Heavy pieces tumble, they do not pinwheel.
     const spin = 1.2 + burst * 0.18;
     const angvel = new THREE.Vector3((Math.random() - 0.5) * spin, (Math.random() - 0.5) * spin, (Math.random() - 0.5) * spin);
-    return this.spawn(parts, frame, { stuff: c.stuff, colour: c.colour, owner: c.owner, gen: c.gen + 1, vel, angvel, owned: true });
+    return this.spawn(parts, frame, { stuff: c.stuff, colour: c.colour, owner: c.owner, gen: c.gen + 1, vel, angvel, owned: true, bounds });
   }
 
   /**
@@ -533,9 +537,10 @@ export class Chunks {
     this.retire(c);
     const out: Chunk[] = [];
     for (const parts of rest) {
-      const fixed = c.fixed && this.grounded(parts, frame);
-      const vel = fixed ? undefined : this.pointVelocity(sn, boundsOf(parts).getCenter(new THREE.Vector3()).applyMatrix4(frame)).addScaledVector(dv, 0.15);
-      out.push(this.spawn(parts, frame, { fixed, stuff: c.stuff, colour: c.colour, owner: c.owner, gen: c.gen + 1, vel, owned: true }));
+      const bounds = boundsOf(parts);
+      const fixed = c.fixed && this.grounded(parts, frame, bounds);
+      const vel = fixed ? undefined : this.pointVelocity(sn, bounds.getCenter(new THREE.Vector3()).applyMatrix4(frame)).addScaledVector(dv, 0.15);
+      out.push(this.spawn(parts, frame, { fixed, stuff: c.stuff, colour: c.colour, owner: c.owner, gen: c.gen + 1, vel, owned: true, bounds }));
     }
     for (const parts of shatterParts(inside, count, undefined, glow)) out.push(this.spawnFlying(c, sn, parts, frame, at, dv, burst));
     this.fx.chips(at, c.colour, 40, 8 + burst * 0.4);

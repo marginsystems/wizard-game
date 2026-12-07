@@ -43,6 +43,12 @@ const tmp = new THREE.Vector3();
 const tmp2 = new THREE.Vector3();
 /** Milliseconds one blast may spend shattering loose rubble (see breakChunks). */
 const RUBBLE_BREAK_BUDGET_MS = 6;
+/**
+ * Carving a building (six exact cuts through ~30k vertices, then the pieces' hulls) takes ~10 ms,
+ * and a Zenith carves up to six at once: an 85 ms frame. Carves past this budget wait for the next
+ * frames, a frame's budget at a time; the blast's hit-stop covers the few frames that takes.
+ */
+const CARVE_BUDGET_MS = 10;
 
 export const SPELL_INFO: Record<SpellKind, { name: string; colour: string; cooldown: number }> = {
   cleave: { name: 'Cleave', colour: '#8fd8ff', cooldown: 0.28 },
@@ -280,6 +286,12 @@ export class Spells {
   /** Fired when the player pushes Force Push through a Black Hole or walks into it -> warp to another planet! */
   onBlackHoleWarp: ((pos: THREE.Vector3, swallowed: number) => void) | null = null;
   private active: Active[] = [];
+  /** Building carves waiting for a frame with budget left (see CARVE_BUDGET_MS). */
+  private carves: (() => void)[] = [];
+  /** Buildings that already have a queued carve, so a second blast doesn't queue a second one for them. */
+  private carvePending = new Set<Chunk>();
+  /** Milliseconds spent carving buildings this frame, across every blast (reset in update). */
+  private carveSpentMs = 0;
   private arc = arcGeometry(2.1, 3.3, Math.PI * 0.95);
   private meteorRock: THREE.Object3D;
   private activeHole: { pos: THREE.Vector3; swallowed: number; triggerWarp(): void; close(): void } | null = null;
@@ -417,9 +429,19 @@ export class Spells {
     return this.activeHole ? this.activeHole.pos : null;
   }
 
+  /** Drop carves still waiting (the valley is being rebuilt). */
+  cancelCarves(): void { this.carves.length = 0; this.carvePending.clear(); }
+
   update(dt: number): void {
+    // Carves queued earlier first: ones queued by this frame's blasts wait for the next frame.
+    const start = performance.now();
+    while (this.carves.length && this.carveSpentMs + performance.now() - start < CARVE_BUDGET_MS) this.carves.shift()!();
+    this.carveSpentMs += performance.now() - start;
     this.active = this.active.filter((a) => a.update(dt));
   }
+
+  /** Start of a frame, before any casts: this frame's casts, drain and later blasts share one carve budget. */
+  beginFrame(): void { this.carveSpentMs = 0; }
 
   // ---- Cleave: a crescent blade that flies forward and cuts props in two ----
 
@@ -652,9 +674,17 @@ export class Spells {
       dir.normalize();
       const dv = dir.multiplyScalar((6 + 12 * fall) * (burst / 12));
       if (ch.extent > 3.5) {
-        if (carves >= maxCarves) continue;
+        if (this.carvePending.has(ch) || carves >= maxCarves) continue;
         carves++;
-        this.chunks.carve(ch, at, hole, Math.random() * Math.PI, dv.multiplyScalar(0.4), burst, Math.round(5 + hole.length() * 0.8));
+        const yaw = Math.random() * Math.PI, count = Math.round(5 + hole.length() * 0.8);
+        const carve = (): void => { this.carvePending.delete(ch); if (ch.alive) this.chunks.carve(ch, at, hole, yaw, dv.multiplyScalar(0.4), burst, count); };
+        // Buildings break now while this frame's carve budget lasts (shared by every blast this
+        // frame, so a barrage can't stack ~10 ms carves), then over the next frames, in order.
+        if (this.carves.length === 0 && this.carveSpentMs < CARVE_BUDGET_MS) {
+          const t0 = performance.now();
+          carve();
+          this.carveSpentMs += performance.now() - t0;
+        } else { this.carvePending.add(ch); this.carves.push(carve); }
       } else if (ch.extent > 0.6 && fall > 0.35 && Math.random() < 0.7 && performance.now() - start < RUBBLE_BREAK_BUDGET_MS) {
         this.chunks.shatter(ch, at, 3, dv, burst * 0.4);
       } else {

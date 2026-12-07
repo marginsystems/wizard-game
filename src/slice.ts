@@ -620,7 +620,35 @@ export function translateGeometry(g: THREE.BufferGeometry, x: number, y: number,
     nrm.needsUpdate = true;
   }
   if (g.boundingBox !== null) g.computeBoundingBox();
-  if (g.boundingSphere !== null) g.computeBoundingSphere();
+  if (g.boundingSphere !== null) computeSphere(g);
+}
+
+/**
+ * `geometry.computeBoundingSphere()`, bit for bit, reading the positions straight from their array
+ * instead of through a Vector3 per vertex, twice. Debris computes one for every new piece.
+ */
+export function computeSphere(g: THREE.BufferGeometry): void {
+  const pos = g.getAttribute('position');
+  if (!plainVec3(pos) || g.morphAttributes['position']) { g.computeBoundingSphere(); return; }
+  const a = pos.array as Float32Array, l = pos.count * 3;
+  // Box3.setFromBufferAttribute: Math.min/max as expandByPoint does (they differ from < on -0 and NaN).
+  let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+  for (let i = 0; i < l; i += 3) {
+    const x = a[i]!, y = a[i + 1]!, z = a[i + 2]!;
+    x0 = Math.min(x0, x); y0 = Math.min(y0, y); z0 = Math.min(z0, z);
+    x1 = Math.max(x1, x); y1 = Math.max(y1, y); z1 = Math.max(z1, z);
+  }
+  const sphere = g.boundingSphere ??= new THREE.Sphere();
+  // Box3.getCenter: an empty box (max < min on any axis) centres at the origin.
+  const empty = x1 < x0 || y1 < y0 || z1 < z0;
+  const cx = empty ? 0 : (x0 + x1) * 0.5, cy = empty ? 0 : (y0 + y1) * 0.5, cz = empty ? 0 : (z0 + z1) * 0.5;
+  sphere.center.set(cx, cy, cz);
+  let r2 = 0;
+  for (let i = 0; i < l; i += 3) {
+    const dx = cx - a[i]!, dy = cy - a[i + 1]!, dz = cz - a[i + 2]!;
+    r2 = Math.max(r2, dx * dx + dy * dy + dz * dz);
+  }
+  sphere.radius = Math.sqrt(r2);
 }
 
 const doubleSided = new Map<string, THREE.Material>();

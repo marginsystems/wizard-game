@@ -156,7 +156,7 @@ async function main(): Promise<void> {
     if (restoreWorld) {
       ground.reset();
       props.resetAll();
-      chunks.rebuild();
+      spells.cancelCarves(); chunks.rebuild();
       windmillShattered = false;
     }
   };
@@ -475,6 +475,7 @@ async function main(): Promise<void> {
     const dt = Math.min(raw, 1 / 20);
     const gdt = dt * fx.timeScale();
     now += dt;
+    spells.beginFrame();
 
     tracker.poll();
     if (playing && handMode) steer.update(tracker.other, tMs, dt);
@@ -494,7 +495,7 @@ async function main(): Promise<void> {
         hud.banner(label, col);
       }
       if (input.wasPressed('KeyR')) {
-        ground.reset(); props.resetAll(); chunks.rebuild(); creatures.reset(); windmillShattered = false;
+        ground.reset(); props.resetAll(); spells.cancelCarves(); chunks.rebuild(); creatures.reset(); windmillShattered = false;
         sfx.chime(1.25);
         fx.punch(0.22, 0.35, 0.12, 0.08, 0xb8eeff);
         hud.banner('Valley Restored', '#8fd8ff');
