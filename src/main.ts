@@ -47,8 +47,11 @@ import { createBounceWorker } from './render/bounce-worker.ts';
 
 declare global {
   interface Window {
-    /** Open Web Arcade's score API, present only when the arcade hosts the game. */
-    OWA?: { score?: (value: number, opts?: { unit?: string; board?: string; checkpoint?: boolean }) => boolean };
+    /** Open Web Arcade's API, present only when the arcade hosts the game. */
+    OWA?: {
+      score?: (value: number, opts?: { unit?: string; board?: string; checkpoint?: boolean }) => boolean;
+      open?: (url: string) => unknown;
+    };
   }
 }
 
@@ -478,6 +481,10 @@ async function main(): Promise<void> {
   });
   playHand.addEventListener('click', () => { void begin(true); });
   playPlain.addEventListener('click', () => { void begin(false); });
+  // The arcade's frame blocks links to a new tab, so there the arcade opens the maker's page.
+  const maker = $<HTMLAnchorElement>('maker');
+  if (window.OWA?.open) maker.addEventListener('click', (e) => { e.preventDefault(); window.OWA?.open?.(maker.href); });
+  else if (window.OWA) maker.removeAttribute('href');
   document.addEventListener('pointerlockchange', () => {
     // In hand tracking mode, losing pointer lock (e.g. OS popup) keeps hand casting active; Esc opens menu.
     if (!document.pointerLockElement && playing && !handMode && !input.touch) pause();

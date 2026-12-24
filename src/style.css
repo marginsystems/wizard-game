@@ -654,6 +654,25 @@ html, body {
 #menu .seg button[aria-checked="true"] { color: var(--ink); }
 #menu.touch .seg button { height: 32px; }
 
+/* Who made the game: the last line of the menu. */
+#maker {
+  order: 3;
+  margin: 4px 0 env(safe-area-inset-bottom);
+  padding: 4px 0;
+  outline: none;
+  font-size: 12px;
+  line-height: 1.4;
+  color: rgba(244, 239, 255, 0.78);
+  text-decoration: none;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.7);
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: color 240ms ease;
+}
+#maker b { font-weight: 600; }
+#maker:hover, #maker:focus-visible { color: var(--ink); }
+#maker:focus-visible { text-decoration: underline; text-underline-offset: 3px; }
+
 /* The spells and their gestures: unfolds under the buttons, or over the title where there is room. */
 .title-fold {
   order: 1;
@@ -704,7 +723,7 @@ kbd {
 }
 @media (max-height: 340px) {
   #menu { padding-top: 14px; }
-  #menu .sub, #menu .note { display: none; }
+  #menu .sub, #menu .note, #maker { display: none; }
   #menu h1 { margin-left: 38px; } /* There is no room to start below that button: beside it. */
   #menu .buttons { margin-top: 10px; }
 }
