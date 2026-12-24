@@ -572,6 +572,11 @@ async function main(): Promise<void> {
     start: (hand: boolean) => begin(hand),
     pinResolution: (r: number | null) => pinResolution(r),
     resolution: () => dpr,
+    /** Play so many seconds at once, at most 60, 60 frames for each, without drawing them: for machines without a graphics card. */
+    step: (seconds: number) => {
+      for (let i = Math.round(Math.min(seconds, 60) * 60); i > 0; i--) advance(1 / 60, performance.now(), false);
+      lastFrameMs = performance.now();
+    },
   };
 
   addEventListener('resize', () => {
@@ -725,7 +730,11 @@ async function main(): Promise<void> {
     const raw = Math.max(0, (tMs - lastFrameMs) / 1000);
     lastFrameMs = tMs;
     adaptResolution(raw);
-    const dt = Math.min(raw, 1 / 20);
+    advance(Math.min(raw, 1 / 20), tMs, true);
+    lastJs = (performance.now() - tMs) / 1000;
+    requestAnimationFrame(frame);
+  };
+  const advance = (dt: number, tMs: number, draw: boolean): void => {
     const gdt = dt * fx.timeScale();
     now += dt;
     spells.beginFrame();
@@ -1112,10 +1121,8 @@ async function main(): Promise<void> {
     scene.matrixWorldAutoUpdate = false;
     scene.updateMatrixWorld();
     instancer.sync();
-    post.composer.render(dt);
+    if (draw) post.composer.render(dt);
     input.endFrame();
-    lastJs = (performance.now() - tMs) / 1000;
-    requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);
 }

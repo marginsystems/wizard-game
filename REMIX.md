@@ -17,7 +17,7 @@ To publish, follow `https://openwebarcade.com/games/wizard/remix.md`.
 
 ## Change the numbers
 
-They are all in `src/remix.config.ts`, with the unit and a sensible range next to each. Change values, never delete keys. The most fun ones:
+They are all in `src/remix.config.ts`, with the unit and a sensible range next to each. Change values, never delete keys. If you rename a group, say `sheep` to `cats`, rename it in this guide too: `tests/remix.test.ts` compares the two. The most fun ones:
 
 | Value | What a player notices | Range |
 | --- | --- | --- |
@@ -48,7 +48,7 @@ Everything alive is built from simple shapes in `src/world/creatures.ts`. One un
 | Chickens | `spawnChickens` | `root`, `head`, `leftWing`, `rightWing` (turn on z) | `chickenCluck` |
 | Slimes | `spawnMarsSlimes` | `body` (gets squashed) in `root` | `slimeBloop` |
 | Jellyfish, bunnies | `spawnAetherLife` | `bell` and `tentacles`; `ears` | `slimeBloop` |
-| Stone guardian | `createGuardian` | `torso` with `head`, `leftArm`, `rightArm` in it, `leftLeg`, `rightLeg`, `eyeMat`, `coreMat`; about 4 m tall. Each part flies off as rubble when it falls | `guardianStomp` |
+| Stone guardian | `createGuardian` | `torso` with `head`, `leftArm`, `rightArm` in it, `leftLeg`, `rightLeg`, `eyeMat`, `coreMat`; about 4 m tall. See "The stone guardian" | `guardianStomp` |
 | Mushrooms, crystals | `spawnToadstools`, `spawnCrystals` | `cap`; `gem` and `halo` | `boing`, `crystalNova` |
 
 - **The wizard**: `Player.load` in `src/player.ts` loads `public/assets/character.glb`, scales it to 1.8 m and plays the clips named there. The hat is in `dressUp`, the staff in `buildStylizedStaff` in `src/fp-staff.ts`. Keep the bones and clips; swapping what hangs on `DEF-head` and `DEF-hand` is the easy way to a new hero.
@@ -57,9 +57,31 @@ Everything alive is built from simple shapes in `src/world/creatures.ts`. One un
 - **Buildings**: `HOUSES`, `buildWindmill`, `stoneTower` and `buildTown` in `src/world/town.ts`. `src/landmarks.ts` finds each landmark by the name of its building, so keep those names, or change both.
 - **A model of your own**: put a `.glb` with plain meshes (no skeleton) in `public/assets/props/`, add a line for it to `loadKits` in `src/main.ts`, and `piece(kit, 'Name of the top node')` gives you the object. Origin at the feet, facing +z, in metres. Keep it under 2 MB and 20,000 triangles.
 
+### The stone guardian
+
+It is all in `src/world/creatures.ts`, and it is the largest thing you can change.
+
+- **States** in `updateGuardian`: `sleep`, `wake` (0.85 s), `chase`, `slam` (1.05 s, the blow lands when 0.35 s are left, 1.4 m in front of it), `stagger` after a hit (0.55 s), `dead`. It stops 5.8 m from the player to slam. Longer arms need those two distances changed.
+- **How it moves**: arms turn around the shoulder (x from -2.55, up, to 0.55, down), legs swing, `torso` goes up and down between 1.24 and 1.78 m. Limbs that bend, like tentacles, are best one `SkinnedMesh` for each material, with a row of bones for each limb; set `frustumCulled = false` on it. Turn the bones in one function of your own that you call from `update`, right after `updateGuardian`, so that it runs in every state.
+- **Its size**: the crosshair (`aimQuery`) and the sparks (`onSpell`, `detonateCrystal`) aim 2 m above its feet. A spell hits it from 6.2 m, a meteor from 12, Zenith from 22: `directHit` in `onSpell`.
+- **Its colors**: `stone` (most of the body) and `moss` (the second color) of each world in the config, through `guardianStoneMat` and `guardianMossMat`. `wakeGuardianVisuals` and `reset` color `eyeMat` and `coreMat`. Use all four on your model.
+- **How it breaks**: `fellGuardian` turns it into rubble, for spells and crystals alike. For wood or metal change `'stone'` and `stoneCol` there. For something soft take out the loop and `g.root.visible = false`, and `collect(creatures.group)` in `src/main.ts`. The build then says that `chunks` is unused: remove it from the constructor and the imports, and where `src/main.ts` passes it. Let it fall over in your own function (`updateGuardian` does nothing in the state `dead`), and stand it up again in `reset`. Stone also flies at every hit (`this.fx.chips`), and a fire burst at the last one: both in `onSpell`.
+- **Where it sleeps**: behind a tree beyond the village, hardly to be seen from the start at [0, 36]. If it is the point of your remix, move it: `guardian.spot` at [9.5, 20.5] is in plain sight, though on an upright phone the player has to look right. Set `guardian.wakeDistance` to about 8 there, or the first fireball at the town wakes it. Take six barrels out of its way (the line with `d.add('Barrel', 12 +` in `placeDestructibles`), and move the `spots` of sheep, slimes and bunnies near it. `rotY: 2.5` at the end of `createGuardian` is the way it faces: 0 looks toward the start.
+- **Every spot** has to be free of buildings, stream, barrels, crates and trees. Props with fixed places are in `placeDestructibles`; the ones `placeMore` strews keep clear of everything in its list `taken`, so start that list with your spot: `{ x, z, r }`, where `r` is how far it reaches. Large trees are `HERO` and `TWISTED_SPOTS` in `src/world/scatter.ts`. Awake, it walks through all of them.
+- **Its words and sound**: `guardian.name`, `guardian.wakeText`, `guardian.fallText`, the line `.sub` in `index.html`, and `guardianStomp`, which plays when it wakes, is hit, slams and falls.
+
+### Materials with a shader of your own
+
+The easy way is a `MeshStandardMaterial` changed in `onBeforeCompile`: it keeps the light, the shadows and everything below. A `ShaderMaterial` meets two things that happen before play:
+
+- **Repeated parts**: `src/render/auto-instance.ts` draws equal parts (same shape, same material) of all creatures as one instanced mesh. A shader that ignores `instanceMatrix` then loses them, and vertices you move by hand stay still. To keep a mesh out, give it a function of its own: `mesh.onBeforeRender = () => {}`. Skinned and transparent meshes are left alone anyway.
+- **Rubble**: `collect(creatures.group)` in `src/main.ts` also compiles every creature material as rubble, which is drawn through a `BatchedMesh`. If nothing with your shader breaks into pieces, take that line out.
+
 ### Example: turn the sheep into cats
 
 1. Make this new file. The game moves the parts it returns: `root` (place and direction), `woolGroup` (hidden when shorn, blown up by lightning), `head` (nods), four `legs` (swing) and two `eyes` (grow when scared). Any other animal works the same way.
+
+`updateSheep` in `src/world/creatures.ts` then does this with it: legs swing and the body bobs while it walks, the head goes down while it stands. It never sits. Thrown by a spell, the whole animal spins stiffly, bounces, and is upright again in a single frame. For cats that sit, wash, bend their legs and land on their feet, see how Whisker Valley, a full remix of this game, does it: [cat-model.ts](https://github.com/marginsystems/whisker-valley/blob/main/src/world/cat-model.ts) is the body, [cat.ts](https://github.com/marginsystems/whisker-valley/blob/main/src/world/cat.ts) the movement.
 
 ```ts
 // src/world/cat.ts
@@ -167,16 +189,18 @@ export function buildCat(i: number, golden: boolean) {
 - **No camera in a remix**, and no multiplayer server. Mouse, keys and touch do everything. If you change nothing, a player who picks hand tracking reads that there is no camera and can play with the mouse, so it still works. It is better to leave the choice out:
   - in `src/main.ts` change `paused ? handMode : !fingers` to `paused ? handMode : false`;
   - at the end of `src/style.css` add `#play-hand, .note, .pick:has(#hand-seg) { display: none; }`;
+  - call the only button left "Play": in `src/main.ts` change `fingers ? 'Play' : 'Play with mouse & keys'` to `'Play'`, and the text of `#play-mouse` in `index.html`;
   - in `index.html` reword the lines about hands and the webcam: the `meta` lines, `.title-kicker`, `.sub`, `.howto`, `#toggle-controls` and `.load-how.hands`. Do not delete elements there: the code looks them up by id.
-- **No storage** on the arcade: wrap `localStorage` in `try`, as the code does.
+- **Storage works** on the arcade, for each game and player. Keep every `localStorage` call inside `try`, as the code does: elsewhere it can be blocked.
+- **Scores**: keep the call to `window.OWA?.score` in `src/main.ts`. Your remix gets leaderboards of its own.
 - **Phones**: the spell bar becomes buttons and the left thumb walks. Look at your remix at 390 x 844 too.
 - **Looks unused, is needed**: `tools/copy-mediapipe.mjs` (runs after `npm ci`), `public/assets/models/hand_landmarker.bin`, `src/render/bounce-worker.ts`, and `window.__wizard` in `src/main.ts` (test hooks).
 
 ## Check your remix
 
 1. `npm test` and `npm run build` pass.
-2. `npx vite preview` prints an address. Open it (a browser of your own: start it with `--mute-audio`; the menu also has a Sound switch) and press "Play with mouse & keys", or "Play" on a phone. Walk with WASD, press 1 to 7 for the spells. Your animals are ahead on both sides of the path. Hit one with Cleave (1), wake the guardian on the right of the village, near the temple, and bring all landmarks down to see the last line. The browser console stays free of errors.
-3. For a script, wait until `window.__wizard` exists and `#loading` is gone, then use this. Angles are radians, yaw 0 looks toward smaller z, and a banner stays for about a second. Without a graphics card the game runs in slow motion, so wait for things to happen instead of counting seconds.
+2. `npx vite preview` prints an address. Open it (a browser of your own: start it with `--mute-audio`; the menu also has a Sound switch) and press "Play with mouse & keys" ("Play" on a phone). Walk with WASD, press 1 to 7 for the spells. Your animals are ahead on both sides of the path. Hit one with Cleave (1), wake the guardian on the right of the village, near the temple, and bring all landmarks down to see the last line. The browser console stays free of errors.
+3. For a script, wait until `window.__wizard` exists and `#loading` is gone, then use this. Angles are radians, yaw 0 looks toward smaller z, and a banner stays for about a second.
 
 ```js
 const w = window.__wizard;
@@ -188,7 +212,21 @@ w.cast('cleave');                     // or fireball, push, meteor, zenith, bolt
 w.setPlanet('mars');                  // or meadow, aether
 ```
 
-4. Get the uploader outside the repository and let it check the build:
+   Without a graphics card one picture takes 2 to 5 seconds, sometimes far more, and the game runs in slow motion. Load the page anew when it gets slower. Two calls help: `w.pinResolution(0.5)` draws fewer pixels (1 for a sharp picture), and `w.step(3)` plays three seconds at once (60 at most) without drawing them. Cast, step, wait for the next picture, take it. A few things run on the real clock and do not speed up: words on the screen, crystals that set each other off.
+
+4. Is it as fast as the original? Run this in both, at the same place:
+
+```js
+const info = w.renderer.info, seen = [];
+info.autoReset = false;
+for (let i = 0; i < 4; i++) { info.reset(); await new Promise(requestAnimationFrame); seen.push([info.render.calls, info.render.triangles]); }
+const t = performance.now(); w.step(15);
+console.log(seen, (performance.now() - t) / 900);  // draw calls and triangles of four frames, milliseconds of code per frame
+```
+
+   Standing at the start, Wizard needs 741 draw calls and 3.1 million triangles, and about 1 ms of code (that depends on the machine). Whisker Valley, with 15 cats of 26 bones each, needs 572 calls, 6% more triangles and 5% more time. Stay under 750 calls, 3.4 million triangles and 10% more time. The time jumps about from run to run: measure both games in turn, five times each, and compare the middle values. `heightAt` is slow, so do not call it for every limb in every frame. With a graphics card, `node perf/loop.mjs ab --a=<folder of the original> --b=<folder of your remix>` plays both and compares every spell; `perf/README.md` explains it.
+
+5. Get the uploader outside the repository and let it check the build (only the build, not your listing):
 
 ```bash
 curl -o ../openwebarcade.mjs https://openwebarcade.com/cli/openwebarcade.mjs

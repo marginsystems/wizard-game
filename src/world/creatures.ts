@@ -939,22 +939,10 @@ export class ValleyCreatures {
       this.fx.sparks(g.pos.clone().add(new THREE.Vector3(0, 2.2, 0)), new THREE.Color(1.4, 2.8, 5.2), 36, 12, 0.32, 7);
       this.fx.chips(g.pos.clone().add(new THREE.Vector3(0, 2.2, 0)), new THREE.Color(0.55, 0.57, 0.58), 24, 10);
       if (g.hp <= 0) {
-        g.state = 'dead';
-        // Burst the Guardian's massive stone torso, head & fists into real tumbling physics chunks!
-        const stoneCol = new THREE.Color(0.46, 0.50, 0.44);
-        const bodyParts: THREE.Object3D[] = [g.head, g.leftArm, g.rightArm, g.leftLeg, g.rightLeg, g.torso];
-        for (const piece of bodyParts) {
-          const vel = randomInSphere(new THREE.Vector3(), 9).add(new THREE.Vector3(0, 8 + Math.random() * 6, 0));
-          const ang = randomInSphere(new THREE.Vector3(), 7);
-          this.chunks.spawnObject(piece, 'stone', stoneCol, vel, ang);
-        }
-        g.root.visible = false;
-        this.sfx.guardianStomp(g.pos);
-        this.sfx.fanfare();
+        this.fellGuardian(g);
         this.fx.fireBurst(g.pos.clone().add(new THREE.Vector3(0, 2.2, 0)), 5.5);
         this.fx.sparks(g.pos.clone().add(new THREE.Vector3(0, 2.5, 0)), new THREE.Color(1.2, 3.2, 6.0), 80, 16, 0.38, 6);
         this.fx.shake(0.95);
-        this.onEvent?.({ banner: REMIX.guardian.fallText, colour: '#8fd8ff' });
       } else {
         const wasSleep = g.state === 'sleep';
         g.state = 'stagger';
@@ -973,6 +961,21 @@ export class ValleyCreatures {
       this.fx.shakeAt(g.pos, playerPos, 0.55, 45);
       this.onEvent?.({ banner: REMIX.guardian.wakeText, colour: '#ffae42' });
     }
+  }
+
+  /** Out of health, by a spell or by a crystal: torso, head, arms and legs become tumbling physics chunks. */
+  private fellGuardian(g: Guardian): void {
+    g.state = 'dead';
+    const stoneCol = new THREE.Color(0.46, 0.50, 0.44);
+    for (const piece of [g.head, g.leftArm, g.rightArm, g.leftLeg, g.rightLeg, g.torso]) {
+      const vel = randomInSphere(new THREE.Vector3(), 9).add(new THREE.Vector3(0, 8 + Math.random() * 6, 0));
+      const ang = randomInSphere(new THREE.Vector3(), 7);
+      this.chunks.spawnObject(piece, 'stone', stoneCol, vel, ang);
+    }
+    g.root.visible = false;
+    this.sfx.guardianStomp(g.pos);
+    this.sfx.fanfare();
+    this.onEvent?.({ banner: REMIX.guardian.fallText, colour: '#8fd8ff' });
   }
 
   private wakeGuardianVisuals(g: Guardian): void {
@@ -1035,15 +1038,7 @@ export class ValleyCreatures {
       g.hitFlash = 0.45;
       this.fx.sparks(g.pos.clone().add(new THREE.Vector3(0, 2.2, 0)), new THREE.Color(3.6, 1.2, 5.2), 40, 12, 0.32, 7);
       if (g.hp <= 0) {
-        g.state = 'dead';
-        const stoneCol = new THREE.Color(0.46, 0.50, 0.44);
-        for (const piece of [g.head, g.leftArm, g.rightArm, g.leftLeg, g.rightLeg, g.torso]) {
-          this.chunks.spawnObject(piece, 'stone', stoneCol, randomInSphere(new THREE.Vector3(), 9).add(new THREE.Vector3(0, 8 + Math.random() * 6, 0)), randomInSphere(new THREE.Vector3(), 7));
-        }
-        g.root.visible = false;
-        this.sfx.guardianStomp(g.pos);
-        this.sfx.fanfare();
-        this.onEvent?.({ banner: REMIX.guardian.fallText, colour: '#8fd8ff' });
+        this.fellGuardian(g);
       } else {
         g.state = 'stagger';
         g.timer = 0.65;

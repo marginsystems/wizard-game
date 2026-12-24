@@ -17,7 +17,7 @@ test('every file the remix guide names exists', () => {
 test('every config value the remix guide names is in the config', () => {
   const table = guide.slice(guide.indexOf('## Change the numbers'), guide.indexOf('## Change what things are'));
   const values = named.filter((n) => /^\w+(\.\w+)+$/.test(n) && (table.includes(`\`${n}\``) || Object.hasOwn(REMIX, n.split('.')[0]!)));
-  assert.ok(values.includes('sheep.fleeSpeed'));
+  assert.ok(values.length > 20);
   const at = (path: string): unknown => path.split('.').reduce<unknown>((o, k) => (o as Record<string, unknown> | undefined)?.[k], REMIX);
   assert.deepEqual(values.filter((v) => at(v) === undefined), []);
 });
