@@ -87,8 +87,9 @@ export type Kit = Map<string, THREE.Object3D>;
 
 const loader = new GLTFLoader();
 
-export async function loadKit(url: string): Promise<Kit> {
-  const gltf = await loader.loadAsync(url);
+async function loadKit(url: string, trimReady: Promise<void>): Promise<Kit> {
+  // Download and parse in parallel, but do not prepare painted meshes until their shared atlas is ready.
+  const [gltf] = await Promise.all([loader.loadAsync(url), trimReady]);
   const kit: Kit = new Map();
   gltf.scene.updateMatrixWorld(true);
   for (const child of [...gltf.scene.children]) {
@@ -108,12 +109,12 @@ export async function loadKit(url: string): Promise<Kit> {
   return kit;
 }
 
-export async function loadKits(urls: Record<string, string>, onProgress: (done: number, total: number) => void): Promise<Kit> {
+export async function loadKits(urls: Record<string, string>, trimReady: Promise<void>, onProgress: (done: number, total: number) => void): Promise<Kit> {
   const all: Kit = new Map();
   const entries = Object.entries(urls);
   let done = 0;
   await Promise.all(entries.map(async ([, url]) => {
-    const kit = await loadKit(url);
+    const kit = await loadKit(url, trimReady);
     for (const [k, v] of kit) all.set(k, v);
     onProgress(++done, entries.length);
   }));
@@ -160,10 +161,11 @@ interface Batch { geometry: THREE.BufferGeometry; material: THREE.Material | THR
  * one InstancedMesh, so a whole village is a few dozen draw calls.
  */
 export class KitInstancer {
+  private readonly kit: Kit;
   private batches = new Map<string, Batch>();
   private tmp = new THREE.Matrix4();
 
-  constructor(private kit: Kit) {}
+  constructor(kit: Kit) { this.kit = kit; }
 
   place(name: string, x: number, y: number, z: number, ry = 0, scale: THREE.Vector3 | number = 1): void {
     const s = typeof scale === 'number' ? new THREE.Vector3(scale, scale, scale) : scale;

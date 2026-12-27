@@ -97,7 +97,8 @@ async function main(): Promise<void> {
   const CHARACTER_BYTES = 2_998_420;
   const loaded = { kits: 0, nature: 0, character: 0 };
   const showLoaded = (): void => progress(0.04 + 0.46 * (loaded.kits * 0.4 + loaded.nature * 0.35 + loaded.character * 0.25));
-  const kitsReady = loadTrimAtlas(renderer).then(() => loadKits({
+  const characterReady = Player.fetchModel((b) => { loaded.character = Math.min(1, b / CHARACTER_BYTES); showLoaded(); });
+  const kitsReady = loadKits({
     forest: 'assets/props/forest.glb',
     buildings: 'assets/props/gothic_buildings.glb',
     street: 'assets/props/gothic_street.glb',
@@ -109,9 +110,8 @@ async function main(): Promise<void> {
     chapel: 'assets/props/gothic_chapel.glb',
     monument: 'assets/props/monument.glb',
     gothic: 'assets/props/gothic.glb',
-  }, (d, t) => { loaded.kits = d / t; showLoaded(); }));
+  }, loadTrimAtlas(renderer), (d, t) => { loaded.kits = d / t; showLoaded(); });
   const natureReady = loadNature(NATURE_MODELS, (d, t) => { loaded.nature = d / t; showLoaded(); });
-  const characterReady = Player.fetchModel((b) => { loaded.character = Math.min(1, b / CHARACTER_BYTES); showLoaded(); });
   // A failure is reported where each one is awaited; without this the browser also logs it as unhandled.
   for (const p of [kitsReady, natureReady, characterReady]) p.catch(() => {});
 
@@ -294,16 +294,8 @@ async function main(): Promise<void> {
   creatures.onCrystalsChanged = () => syncBounceScene();
   addEventListener('beforeunload', () => bounce.dispose());
 
-  // Warm the shaders so the first spell, and the first break of each material, does not hitch.
-  // The scene is drawn into the composer's picture, which needs other programs than drawing to the screen does.
-  const compile = async (): Promise<void> => {
-    renderer.setRenderTarget(post.composer.readBuffer);
-    const linked = renderer.compileAsync(scene, camera);
-    renderer.setRenderTarget(null);
-    await Promise.race([linked, new Promise((r) => setTimeout(r, 20_000))]);
-  };
-  await step(0.72);
-  await compile();
+  // Warm the valley, spells and breakable pieces together. Compiling the valley separately would
+  // traverse it twice and cost a second full post-processing and shadow pass before the menu.
   await step(0.82);
   {
     const mats = new Set<THREE.Material>();
@@ -311,26 +303,30 @@ async function main(): Promise<void> {
     for (const o of kit.values()) collect(o);
     if (town.windmillRotor) collect(town.windmillRotor);
     collect(creatures.group); // the stone guardian shatters into chunks too
-    await chunks.prewarm(compile, scene, camera, mats, () => post.composer.render(0), [...fx.warmMaterials(), ...spells.warmMaterials()]);
+    const effects = [...fx.warmMaterials(), ...spells.warmMaterials()];
+    await chunks.prewarm(scene, camera, mats, effects, spells.warmObjects(), async () => {
+      // Match the composer's render target: drawing directly to the screen uses different programs.
+      const target = renderer.getRenderTarget();
+      renderer.setRenderTarget(post.composer.readBuffer);
+      const linked = renderer.compileAsync(scene, camera);
+      renderer.setRenderTarget(target);
+      let timeout: number | undefined;
+      try {
+        await Promise.race([linked, new Promise((r) => { timeout = window.setTimeout(r, 20_000); })]);
+      } finally {
+        clearTimeout(timeout);
+      }
+      await step(0.94);
+      // Draw both the batches and the originals with shadows before hiding the originals. A part
+      // that leaves its batch later still has its own shader programs ready.
+      instancer.warm(() => {
+        renderer.shadowMap.needsUpdate = true;
+        post.composer.render(0);
+      });
+    });
   }
-  await step(0.94);
-  // One frame with the shadow map drawn while the instanced parts' originals still draw themselves too, so their
-  // own shadow programs exist before play (a part leaves its batch if the game ever swaps its material).
-  // The meteor rock is drawn as it is, with a shadow; its shadow program used to get compiled in the title
-  // fly-over by parts that are now instanced, so compile it here.
-  const warmObjects = spells.warmObjects();
-  const warmAt = new THREE.Vector3(0, 0, -6).applyMatrix4(camera.matrixWorld);
-  for (const o of warmObjects) {
-    o.position.copy(warmAt);
-    o.traverse((m) => { m.frustumCulled = false; });
-    scene.add(o);
-  }
-  instancer.warm(() => {
-    renderer.shadowMap.needsUpdate = true;
-    post.composer.render(0);
-  });
-  for (const o of warmObjects) scene.remove(o);
   instancer.activate();
+  renderer.shadowMap.needsUpdate = true; // discard shadows cast by warm-up objects
   downloadsDone();
   progress(1, 'Ready to cast');
   const loading = $('loading');

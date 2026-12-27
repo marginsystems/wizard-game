@@ -1,5 +1,5 @@
 import { download, waitFor } from './startup.ts';
-import { FilesetResolver, HandLandmarker, type NormalizedLandmark, type Landmark } from '@mediapipe/tasks-vision';
+import type { FilesetResolver, HandLandmarker, NormalizedLandmark, Landmark } from '@mediapipe/tasks-vision';
 
 /**
  * Webcam hand tracking with MediaPipe's Hand Landmarker (21 landmarks per hand).
@@ -63,7 +63,7 @@ const MODEL_URL = new URL('assets/models/hand_landmarker.bin', document.baseURI)
 const DOWNLOAD_BYTES = 7_819_105 + 14_665_716;
 
 type Fileset = Awaited<ReturnType<typeof FilesetResolver.forVisionTasks>>;
-interface TrackerFiles { fileset: Fileset; wasm: ArrayBuffer; model: ArrayBuffer }
+interface TrackerFiles { fileset: Fileset; wasm: ArrayBuffer; model: ArrayBuffer; HandLandmarker: typeof HandLandmarker }
 
 /** What the player reads while the hand starts, and how far the download is (0..1) once that is what it waits for. */
 export type StartReport = (message: string, share?: number) => void;
@@ -152,6 +152,8 @@ export class HandTracker {
   /** Fetch the runtime and the model side by side. */
   private async download(signal: AbortSignal, retry: () => void, got: (share: number) => void): Promise<TrackerFiles> {
     if (this.files) return this.files;
+    // Touch and mouse play need no camera code. Only fetch it when the player chooses hand tracking.
+    const { FilesetResolver, HandLandmarker } = await waitFor(import('@mediapipe/tasks-vision'), signal);
     const fileset = await FilesetResolver.forVisionTasks(new URL('mediapipe/wasm', document.baseURI).href);
     const bytes = { wasm: 0, model: 0 };
     const count = (part: keyof typeof bytes) => (n: number): void => {
@@ -162,7 +164,7 @@ export class HandTracker {
       download(fileset.wasmBinaryPath, signal, retry, count('wasm')),
       download(MODEL_URL, signal, retry, count('model')),
     ]);
-    return (this.files = { fileset, wasm, model });
+    return (this.files = { fileset, wasm, model, HandLandmarker });
   }
 
   async start(cancel: AbortSignal, report: StartReport): Promise<void> {
@@ -198,7 +200,7 @@ export class HandTracker {
 
       waiting = true;
       if (!this.files) say();
-      const { fileset, wasm, model } = await files;
+      const { fileset, wasm, model, HandLandmarker } = await files;
       waiting = false;
       signal.throwIfAborted();
       report('Starting the hand tracker');

@@ -187,10 +187,13 @@ export class Chunks {
    * building, tree and prop material, plus the cut caps) up front, in the real scene so the
    * programs match its lights, fog and shadows. Otherwise the first break of each material
    * compiles a shader mid-fight, which stalls a frame for hundreds of milliseconds.
-   * Call once the scene is complete; `render` draws one frame (main and shadow passes).
-   * `asIs` are other on-the-fly materials (blast effects) to warm as they are.
+   * Call once the scene is complete. Include the blast effects as plain meshes and the meteor
+   * as a real shadow caster for the same compile and draw.
    */
-  async prewarm(compile: () => Promise<void>, scene: THREE.Scene, camera: THREE.Camera, materials: Iterable<THREE.Material>, render: () => void, asIs: THREE.Material[] = []): Promise<void> {
+  async prewarm(
+    scene: THREE.Scene, camera: THREE.Camera, materials: Iterable<THREE.Material>,
+    asIs: THREE.Material[], objects: THREE.Object3D[], compileAndDraw: () => Promise<void>,
+  ): Promise<void> {
     const mats = new Set<THREE.Material>([freshCutMaterial(), restingCutMaterial(), ...asIs]);
     for (const m of materials) mats.add(shardMaterial(m));
     for (const b of this.blueprints) for (const p of b.parts) mats.add(shardMaterial(p.material));
@@ -211,12 +214,20 @@ export class Chunks {
     const shardMats = [...mats].filter((m) => !asIs.includes(m));
     const batched = this.batches.warm(shardMats, geo, at);
     warm.add(...batched);
+    const warmAt = new THREE.Vector3(0, 0, -6).applyMatrix4(camera.matrixWorld);
+    for (const o of objects) {
+      o.position.copy(warmAt);
+      o.traverse((m) => { m.frustumCulled = false; });
+      warm.add(o);
+    }
     scene.add(warm);
-    await compile();
-    render();
-    scene.remove(warm);
-    for (const b of batched) (b as THREE.BatchedMesh).dispose();
-    geo.dispose();
+    try {
+      await compileAndDraw();
+    } finally {
+      scene.remove(warm);
+      for (const b of batched) (b as THREE.BatchedMesh).dispose();
+      geo.dispose();
+    }
     // The materials are deliberately never disposed: disposing the last user of a program deletes
     // it, and the next ring or break would compile it all over again.
   }
