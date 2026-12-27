@@ -170,21 +170,56 @@ const ImpactShader = {
   `,
 };
 
+export interface Size2D {
+  readonly width: number;
+  readonly height: number;
+}
+
+/**
+ * Target resolution passed to UnrealBloomPass. Desktop stays full resolution;
+ * phones/touch devices halve each axis (clamped to >= 2 px so every mip stays >= 1 px).
+ */
+export function bloomResolution(w: number, h: number, mobile: boolean): Size2D {
+  if (!mobile) return { width: w, height: h };
+  const safeW = Number.isFinite(w) ? w : 0;
+  const safeH = Number.isFinite(h) ? h : 0;
+  return {
+    width: Math.max(2, Math.floor(safeW / 2)),
+    height: Math.max(2, Math.floor(safeH / 2)),
+  };
+}
+
 export interface Post {
   composer: EffectComposer;
   impact: ShaderPass;
   bloom: UnrealBloomPass;
   afterimage: AfterimagePass;
   resize(w: number, h: number): void;
+  dispose(): void;
 }
 
-export function createPost(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera): Post {
+export function createPost(
+  renderer: THREE.WebGLRenderer,
+  scene: THREE.Scene,
+  camera: THREE.Camera,
+  mobile = false,
+): Post {
   const size = renderer.getSize(new THREE.Vector2());
+  const dpr = renderer.getPixelRatio();
   const target = new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType });
   const composer = new EffectComposer(renderer, target);
   composer.addPass(new RenderPass(scene, camera));
   // Selective cinematic bloom: crisp halos on blazing spells & rune cores without blowing white/pastel geometry out!
-  const bloom = new UnrealBloomPass(new THREE.Vector2(size.x, size.y), 0.34, 0.58, 0.92);
+  const initBloom = bloomResolution(mobile ? size.x * dpr : size.x, mobile ? size.y * dpr : size.y, mobile);
+  const bloom = new UnrealBloomPass(new THREE.Vector2(initBloom.width, initBloom.height), 0.34, 0.58, 0.92);
+  if (mobile) {
+    const rawSetSize = bloom.setSize.bind(bloom);
+    bloom.setSize = (w: number, h: number): void => {
+      const next = bloomResolution(w, h, true);
+      bloom.resolution.set(next.width, next.height);
+      rawSetSize(next.width, next.height);
+    };
+  }
   composer.addPass(bloom);
   const afterimage = new AfterimagePass(0.14);
   afterimage.enabled = false;
@@ -193,6 +228,7 @@ export function createPost(renderer: THREE.WebGLRenderer, scene: THREE.Scene, ca
   impact.uniforms['uPixel']!.value.set(1 / size.x, 1 / size.y);
   composer.addPass(impact);
   composer.addPass(new OutputPass());
+  let disposed = false;
   return {
     composer,
     impact,
@@ -202,6 +238,13 @@ export function createPost(renderer: THREE.WebGLRenderer, scene: THREE.Scene, ca
       composer.setPixelRatio(renderer.getPixelRatio());
       composer.setSize(w, h);
       impact.uniforms['uPixel']!.value.set(1 / w, 1 / h);
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      for (const pass of composer.passes) pass.dispose();
+      bloom.materialHighPassFilter.dispose();
+      composer.dispose();
     },
   };
 }

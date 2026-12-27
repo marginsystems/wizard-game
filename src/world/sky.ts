@@ -10,6 +10,20 @@ import { fbm, mulberry32 } from '../util.ts';
 export type SkyMood = 'meadow' | 'sunset' | 'twilight';
 export type PlanetId = 'meadow' | 'mars' | 'aether';
 
+const SHADOW_FRUSTUM_HALF = 68;
+export const SHADOW_FRUSTUM_SPAN = SHADOW_FRUSTUM_HALF * 2;
+
+export interface ShadowMapConfig {
+  readonly size: number;
+  readonly texel: number;
+}
+
+/** Shadow map resolution and world-space texel span (desktop 2048, mobile/touch 1024). */
+export function shadowMapConfig(mobile: boolean): ShadowMapConfig {
+  const size = mobile ? 1024 : 2048;
+  return { size, texel: SHADOW_FRUSTUM_SPAN / size };
+}
+
 export interface Lighting {
   sun: THREE.DirectionalLight;
   sunDir: THREE.Vector3;
@@ -27,6 +41,10 @@ export interface Lighting {
   follow(target: THREE.Vector3): void;
   /** Keeps the dome on the camera, drifts the clouds, and smoothly blends moods. */
   tick(camera: THREE.Camera, dt: number): void;
+  /** Re-bake the PMREM sky environment map (used on startup and WebGL context restoration). */
+  rebuildEnvironment(): void;
+  /** Dispose sky-owned GPU targets (PMREM environment render target). */
+  dispose(): void;
 }
 
 const lin = (r: number, g: number, b: number): THREE.Color => new THREE.Color().setRGB(r, g, b, THREE.SRGBColorSpace);
@@ -176,7 +194,7 @@ function mountains(sunDir: THREE.Vector3, distant: boolean): THREE.Mesh {
   return m;
 }
 
-export function setupSky(scene: THREE.Scene, renderer: THREE.WebGLRenderer): Lighting {
+export function setupSky(scene: THREE.Scene, renderer: THREE.WebGLRenderer, mobile = false): Lighting {
   const sunDir = new THREE.Vector3().setFromSphericalCoords(1, THREE.MathUtils.degToRad(90 - 36), THREE.MathUtils.degToRad(-62));
   const sky = skyDome(sunDir);
   scene.add(sky);
@@ -188,23 +206,38 @@ export function setupSky(scene: THREE.Scene, renderer: THREE.WebGLRenderer): Lig
   const mtnMats = [foothills.material as THREE.MeshBasicMaterial, highPeaks.material as THREE.MeshBasicMaterial];
 
   // Image-based light from the sky itself.
-  const envScene = new THREE.Scene();
-  envScene.add(skyDome(sunDir));
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  scene.environment = pmrem.fromScene(envScene, 0.04).texture;
-  scene.environmentIntensity = 0.48;
-  pmrem.dispose();
+  let envTarget: THREE.WebGLRenderTarget | null = null;
+  const rebuildEnvironment = (): void => {
+    const prev = envTarget;
+    const envScene = new THREE.Scene();
+    const envDome = skyDome(sunDir);
+    envScene.add(envDome);
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    try {
+      const next = pmrem.fromScene(envScene, 0.04);
+      envTarget = next;
+      scene.environment = next.texture;
+      scene.environmentIntensity = 0.48;
+    } finally {
+      pmrem.dispose();
+      envDome.geometry.dispose();
+      envDome.material.dispose();
+    }
+    prev?.dispose();
+  };
+  rebuildEnvironment();
 
   scene.fog = new THREE.FogExp2(HAZE.clone(), 0.0052);
 
   const hemi = new THREE.HemisphereLight(lin(0.70, 0.84, 1), lin(0.36, 0.44, 0.30), 1.50);
   scene.add(hemi);
 
+  const shadow = shadowMapConfig(mobile);
   const sun = new THREE.DirectionalLight(lin(1, 0.93, 0.78), 3.35);
   sun.castShadow = true;
-  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.mapSize.set(shadow.size, shadow.size);
   const cam = sun.shadow.camera;
-  cam.left = -68; cam.right = 68; cam.top = 68; cam.bottom = -68; cam.near = 1; cam.far = 300;
+  cam.left = -SHADOW_FRUSTUM_HALF; cam.right = SHADOW_FRUSTUM_HALF; cam.top = SHADOW_FRUSTUM_HALF; cam.bottom = -SHADOW_FRUSTUM_HALF; cam.near = 1; cam.far = 300;
   cam.updateProjectionMatrix();
   sun.shadow.bias = -0.0005;
   sun.shadow.normalBias = 0.04;
@@ -277,7 +310,7 @@ export function setupSky(scene: THREE.Scene, renderer: THREE.WebGLRenderer): Lig
 
   const activeCfg = (): SkyCfg => (currentPlanet === 'meadow' ? MOODS[currentMood] : MOODS[currentPlanet]);
 
-  const texel = 136 / 2048;
+  const texel = shadow.texel;
   let t = 0;
   const lighting: Lighting = {
     sun,
@@ -352,6 +385,14 @@ export function setupSky(scene: THREE.Scene, renderer: THREE.WebGLRenderer): Lig
         ringMesh.rotation.z = -0.22 + Math.sin(t * 0.12) * 0.04;
       }
       u['uTime']!.value = t;
+    },
+    rebuildEnvironment,
+    dispose() {
+      if (envTarget) {
+        if (scene.environment === envTarget.texture) scene.environment = null;
+        envTarget.dispose();
+        envTarget = null;
+      }
     },
   };
   return lighting;

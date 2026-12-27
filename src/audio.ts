@@ -167,10 +167,33 @@ export class Sfx {
     };
     await Promise.all((Object.keys(BANK) as SoundName[]).map(async (name) => {
       const decoded = await Promise.all(BANK[name].files.map(decode));
+      if (this.ctx !== ctx) return;
       const ok = decoded.filter((b): b is AudioBuffer => b !== null);
       if (ok.length) this.buffers.set(name, ok);
       if (name === 'music' || name === 'ambience') this.startLoops();
     }));
+  }
+
+  /** Stop active voices and close the AudioContext on page teardown. */
+  dispose(): void {
+    for (const list of this.voices.values()) {
+      for (const v of list) {
+        try { v.src.stop(); } catch { /* already stopped */ }
+        try { v.src.disconnect(); } catch { /* ignore */ }
+        try { v.gain.disconnect(); } catch { /* ignore */ }
+      }
+    }
+    this.voices.clear();
+    this.buffers.clear();
+    this.raw.clear();
+    this.lastAt.clear();
+    this.lastVariant.clear();
+    this.loopsStarted = false;
+    const ctx = this.ctx;
+    this.ctx = null;
+    if (ctx && ctx.state !== 'closed') {
+      void ctx.close().catch(() => {});
+    }
   }
 
   /** Music and ambience loop forever from the first gesture on. */

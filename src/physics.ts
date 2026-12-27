@@ -24,9 +24,12 @@ export class Physics {
   private accumulator = 0;
   private byCollider = new Map<number, Body>();
   private tmpQ = new THREE.Quaternion();
+  private disposed = false;
 
   async init(): Promise<void> {
     await RAPIER.init();
+    // dispose() may have run while RAPIER.init() was pending; do not create a world nothing will free.
+    if (this.disposed) return;
     this.world = new RAPIER.World({ x: 0, y: -16, z: 0 });
     // Rapier's default (this was 6): fewer solver passes per step while hundreds of pieces are in contact.
     this.world.integrationParameters.numSolverIterations = 4;
@@ -99,6 +102,17 @@ export class Physics {
       q.set(r.x, r.y, r.z, r.w);
       b.object.quaternion.copy(b.prevRot).slerp(q, alpha);
       b.object.userData['synced'] = still;
+    }
+  }
+
+  /** Release the Rapier WASM world and clear all registered bodies on page teardown. */
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.bodies.clear();
+    this.byCollider.clear();
+    if (this.world) {
+      try { this.world.free(); } catch { /* already freed */ }
     }
   }
 }

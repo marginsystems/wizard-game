@@ -448,6 +448,10 @@ export class Effects {
     }
     void camera;
   }
+
+  dispose(): void {
+    this.scorchTexture.dispose();
+  }
 }
 
 function makeScorchTexture(): THREE.Texture {
