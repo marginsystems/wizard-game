@@ -20,7 +20,7 @@ import { Landmarks, FEW } from './landmarks.ts';
 import { boundsOf, coolCuts } from './slice.ts';
 import { shareDownloads } from './downloads.ts';
 import { drawn } from './drawn.ts';
-import { Player } from './player.ts';
+import { Player, fitPortraitFov } from './player.ts';
 import { Input } from './input.ts';
 import { TouchControls, touchFirst } from './touch.ts';
 import { Spells } from './spells.ts';
@@ -89,7 +89,10 @@ async function main(): Promise<void> {
   renderer.toneMappingExposure = 1.02;
 
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.05, 1500);
+  const INITIAL_FOV = 70;
+  const viewportAspect = (): number => (innerHeight > 0 ? innerWidth / innerHeight : 1);
+  const initialAspect = viewportAspect();
+  const camera = new THREE.PerspectiveCamera(fitPortraitFov(INITIAL_FOV, initialAspect), initialAspect, 0.05, 1500);
   scene.add(camera);
 
   const fingers = touchFirst();
@@ -103,6 +106,7 @@ async function main(): Promise<void> {
   let bounceRef: ValleyBounceController | null = null;
   let trackerRef: HandTracker | null = null;
   let touchRef: TouchControls | null = null;
+  let playerRef: Player | null = null;
   let startingCamera: AbortController | null = null;
   let restoredTimer = 0;
   let runFrame: (raw: number, tMs: number) => void = () => {};
@@ -120,7 +124,9 @@ async function main(): Promise<void> {
     if (lifecycle.disposed) return;
     renderer.setSize(innerWidth, innerHeight);
     postRef?.resize(innerWidth, innerHeight);
-    camera.aspect = innerWidth / innerHeight;
+    const aspect = viewportAspect();
+    camera.aspect = aspect;
+    camera.fov = fitPortraitFov(playerRef ? playerRef.cameraBaseFov() : INITIAL_FOV, aspect);
     camera.updateProjectionMatrix();
   };
 
@@ -266,6 +272,7 @@ async function main(): Promise<void> {
   await step(0.64, 'Waking the sheep');
   if (lifecycle.disposed) return;
   const player = new Player(physics);
+  playerRef = player;
   await player.load(characterReady);
   if (lifecycle.disposed) return;
   player.onBump = (pos, dir) => props.bumpNear(pos, dir, 1.75);
@@ -607,13 +614,16 @@ async function main(): Promise<void> {
   menu.inert = false;
 
   // ---- casting -------------------------------------------------------------
-  const ray = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 });
+  const rayOrigin = { x: 0, y: 0, z: 0 };
+  const rayDir = { x: 0, y: 0, z: 1 };
+  const ray = new RAPIER.Ray(rayOrigin, rayDir);
+  const aimTargetDir = new THREE.Vector3();
   const aimTarget = (out: THREE.Vector3): THREE.Vector3 => {
-    const dir = camera.getWorldDirection(new THREE.Vector3());
-    ray.origin = { x: camera.position.x, y: camera.position.y, z: camera.position.z };
-    ray.dir = { x: dir.x, y: dir.y, z: dir.z };
+    camera.getWorldDirection(aimTargetDir);
+    rayOrigin.x = camera.position.x; rayOrigin.y = camera.position.y; rayOrigin.z = camera.position.z;
+    rayDir.x = aimTargetDir.x; rayDir.y = aimTargetDir.y; rayDir.z = aimTargetDir.z;
     const hit = physics.world.castRay(ray, 140, true, undefined, undefined, player.collider);
-    return out.copy(camera.position).addScaledVector(dir, hit ? hit.timeOfImpact : 70);
+    return out.copy(camera.position).addScaledVector(aimTargetDir, hit ? hit.timeOfImpact : 70);
   };
   let now = 0;
   /** Hand image coords (mirrored, 0..1) to screen NDC, matching where the spectral hand is drawn. */
@@ -712,6 +722,8 @@ async function main(): Promise<void> {
   let frameCount = 0;
   const aimCheckDir = new THREE.Vector3();
   const sunWorldTmp = new THREE.Vector3();
+  const zenithTargetTmp = new THREE.Vector3();
+  const zenithOriginTmp = new THREE.Vector3();
   const petalCol = new THREE.Color(1.6, 1.15, 1.35);
   const dewCol = new THREE.Color(1.85, 2.35, 2.85);
   const goldCol = new THREE.Color(2.6, 1.75, 0.5);
@@ -990,11 +1002,16 @@ async function main(): Promise<void> {
 
     // Live Zenith sun orb overhead + giant rotating golden magic circle on the ground!
     if (zenithCharge > 0.02) {
-      const target = aimTarget(new THREE.Vector3());
-      const sunOrigin = player.firstPerson
-        ? camera.position.clone().add(camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(9)).add(new THREE.Vector3(0, 4.8, 0))
-        : player.position.clone().add(new THREE.Vector3(0, 6.2 + zenithCharge * 3.5, 0));
-      spells.updateZenithPreview(zenithCharge, sunOrigin, target, dt);
+      const target = aimTarget(zenithTargetTmp);
+      if (player.firstPerson) {
+        camera.getWorldDirection(aimCheckDir);
+        zenithOriginTmp.copy(camera.position).addScaledVector(aimCheckDir, 9);
+        zenithOriginTmp.y += 4.8;
+      } else {
+        zenithOriginTmp.copy(player.position);
+        zenithOriginTmp.y += 6.2 + zenithCharge * 3.5;
+      }
+      spells.updateZenithPreview(zenithCharge, zenithOriginTmp, target, dt);
     } else {
       spells.updateZenithPreview(0, player.position, player.position, dt);
     }
@@ -1119,8 +1136,8 @@ async function main(): Promise<void> {
       if (cAim) {
         hud.setTarget(cAim);
       } else {
-        ray.origin = { x: camera.position.x, y: camera.position.y, z: camera.position.z };
-        ray.dir = { x: aimCheckDir.x, y: aimCheckDir.y, z: aimCheckDir.z };
+        rayOrigin.x = camera.position.x; rayOrigin.y = camera.position.y; rayOrigin.z = camera.position.z;
+        rayDir.x = aimCheckDir.x; rayDir.y = aimCheckDir.y; rayDir.z = aimCheckDir.z;
         const hit = physics.world.castRay(ray, 46, true, undefined, undefined, player.collider);
         const hitBody = hit ? physics.bodyOfCollider(hit.collider.handle) : undefined;
         hud.setTarget(hitBody && (hitBody.kind === 'prop' || hitBody.kind === 'chunk') ? 'hit' : '');
@@ -1131,7 +1148,7 @@ async function main(): Promise<void> {
 
     field.uTime.value += gdt;
     field.uCenter.value.set(camera.position.x, camera.position.z);
-    field.uPlayer.value.copy(player.feet());
+    player.feet(field.uPlayer.value);
 
     const st = gestures.state;
     const charge = Math.max(zenithCharge, Math.min(1, st.speed / 8 + Math.max(0, st.growth) / 3));

@@ -18,7 +18,9 @@
 html, body {
   margin: 0;
   height: 100%;
+  height: 100dvh;
   overflow: hidden;
+  overscroll-behavior: none;
   background: #0f0f10;
   color: var(--ink);
 }
@@ -28,7 +30,9 @@ html, body {
   inset: 0;
   width: 100%;
   height: 100%;
+  height: 100dvh;
   display: block;
+  touch-action: none;
 }
 
 .hidden { opacity: 0; pointer-events: none; }
@@ -40,6 +44,8 @@ html, body {
 #hud {
   position: fixed;
   inset: 0;
+  height: 100%;
+  height: 100dvh;
   pointer-events: none;
   transition: opacity var(--spring-dur) var(--spring-soft);
 }
@@ -368,8 +374,8 @@ html, body {
 
 #cam-wrap {
   position: absolute;
-  left: 18px;
-  bottom: 18px;
+  left: calc(18px + env(safe-area-inset-left, 0px));
+  bottom: calc(18px + env(safe-area-inset-bottom, 0px));
   width: 256px;
   aspect-ratio: 4 / 3;
   border-radius: 10px;
@@ -400,8 +406,8 @@ html, body {
 @keyframes cutPulse { 0%, 100% { stroke-width: 16; opacity: 0.78; } 50% { stroke-width: 22; opacity: 1; } }
 #stick {
   position: absolute;
-  right: 28px;
-  bottom: 28px;
+  right: calc(28px + env(safe-area-inset-right, 0px));
+  bottom: calc(28px + env(safe-area-inset-bottom, 0px));
   width: 112px;
   height: 112px;
   border-radius: 50%;
@@ -446,10 +452,16 @@ html, body {
 #menu {
   position: fixed;
   inset: 0;
+  height: 100%;
+  height: 100dvh;
   display: flex;
   flex-direction: column;
   overflow: hidden auto;
-  padding: clamp(14px, 5vmin, 56px);
+  overscroll-behavior: contain;
+  padding: max(clamp(14px, 5vmin, 56px), env(safe-area-inset-top, 0px))
+           max(clamp(14px, 5vmin, 56px), env(safe-area-inset-right, 0px))
+           max(clamp(14px, 5vmin, 56px), env(safe-area-inset-bottom, 0px))
+           max(clamp(14px, 5vmin, 56px), env(safe-area-inset-left, 0px));
   scrollbar-width: none;
   transition: opacity var(--spring-dur) var(--spring-soft);
 }
@@ -472,7 +484,7 @@ html, body {
   transition: opacity var(--spring-dur) var(--spring-soft);
 }
 @media (max-width: 640px), (max-height: 759px) {
-  #menu { padding-top: 50px; } /* A menu that fills the screen starts below the button the arcade keeps in this corner. */
+  #menu { padding-top: calc(50px + env(safe-area-inset-top, 0px)); } /* A menu that fills the screen starts below the button the arcade keeps in this corner. */
   #menu:has(.title-fold.open) .title-scrim::after { opacity: 1; }
 }
 #menu .title-stage {
@@ -722,7 +734,7 @@ kbd {
   #menu .title-kicker { display: none; }
 }
 @media (max-height: 340px) {
-  #menu { padding-top: 14px; }
+  #menu { padding-top: calc(14px + env(safe-area-inset-top, 0px)); }
   #menu .sub, #menu .note, #maker { display: none; }
   #menu h1 { margin-left: 38px; } /* There is no room to start below that button: beside it. */
   #menu .buttons { margin-top: 10px; }
@@ -732,6 +744,8 @@ kbd {
 #loading {
   position: fixed;
   inset: 0;
+  height: 100%;
+  height: 100dvh;
   z-index: 30;
   display: grid;
   place-content: center;
@@ -857,14 +871,16 @@ kbd {
 .spell.jump { display: none; color: var(--ink); }
 #touch-menu { display: none; }
 #hud.fingers:not(.hand) .spell .key { display: none; }
+#hud.touch { touch-action: none; }
 #hud.touch #spellbar {
   top: auto;
   left: auto;
-  right: max(12px, env(safe-area-inset-right));
-  bottom: max(16px, env(safe-area-inset-bottom));
+  right: calc(12px + env(safe-area-inset-right, 0px));
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
   display: grid;
   grid-template-columns: repeat(4, 52px);
   gap: 8px;
+  touch-action: none;
 }
 #hud.touch .spell {
   width: 52px;
@@ -880,22 +896,28 @@ kbd {
 #hud.touch .spell.held { transform: scale(0.92); }
 #hud.touch .spell svg { width: 25px; height: 25px; }
 #hud.touch .spell .key, #hud.touch .spell .name, #hud.touch #hints { display: none; }
-#hud.touch #planet-pill { top: 59px; left: 12px; }
-#hud.touch #combo { top: 8px; right: max(12px, env(safe-area-inset-right)); } /* above the Menu button at every width */
-#hud.touch #coach { bottom: 148px; }
+#hud.touch #planet-pill {
+  top: calc(59px + env(safe-area-inset-top, 0px));
+  left: calc(12px + env(safe-area-inset-left, 0px));
+}
+#hud.touch #combo {
+  top: calc(8px + env(safe-area-inset-top, 0px));
+  right: calc(12px + env(safe-area-inset-right, 0px));
+} /* above the Menu button at every width */
+#hud.touch #coach { bottom: calc(148px + env(safe-area-inset-bottom, 0px)); }
 /* The big line goes over the tip. By hand it also keeps clear of the webcam. */
-#hud:is(.touch, .hand) #cast-name { bottom: 212px; }
+#hud:is(.touch, .hand) #cast-name { bottom: calc(212px + env(safe-area-inset-bottom, 0px)); }
 @media (min-width: 641px) {
   #hud.hand #cast-name { left: 44%; }
 }
 @media (min-width: 641px) and (max-height: 640px) {
   #hud.hand #cast-name { bottom: max(calc(50% - 32px), 200px); font-size: 22px; }
 }
-#hud.touch #stick { right: auto; bottom: auto; margin: -56px 0 0 -56px; }
+#hud.touch #stick { right: auto; bottom: auto; margin: -56px 0 0 -56px; touch-action: none; }
 #hud:is(.touch, .fingers) #touch-menu {
   position: absolute;
-  top: 56px;
-  right: max(12px, env(safe-area-inset-right));
+  top: calc(56px + env(safe-area-inset-top, 0px));
+  right: calc(12px + env(safe-area-inset-right, 0px));
   display: block;
   height: 32px;
   padding: 0 12px;
@@ -908,7 +930,7 @@ kbd {
   font-weight: 700;
   letter-spacing: 0.04em;
   pointer-events: auto;
-  touch-action: manipulation;
+  touch-action: none;
   -webkit-tap-highlight-color: transparent;
   outline: none;
   transition: transform var(--spring-dur) var(--spring), background-color 240ms ease;
@@ -916,8 +938,11 @@ kbd {
 #touch-menu:focus-visible { background-color: rgba(66, 66, 70, 0.8); }
 #hud #touch-menu:active { transform: scale(0.94); }
 /* Casting by hand on a phone keeps the spells on top: the button goes in the corner over them, the score beside it. */
-#hud.fingers.hand #touch-menu { top: 8px; }
-#hud.fingers.hand #combo { top: 8px; right: calc(max(12px, env(safe-area-inset-right)) + 66px); }
+#hud.fingers.hand #touch-menu { top: calc(8px + env(safe-area-inset-top, 0px)); }
+#hud.fingers.hand #combo {
+  top: calc(8px + env(safe-area-inset-top, 0px));
+  right: calc(12px + env(safe-area-inset-right, 0px) + 66px);
+}
 #hud.fingers.hand #combo .new { top: calc(100% + 5px); right: 2px; }
 #hud.hidden .spell, #hud.hidden #touch-menu { pointer-events: none; }
 body:has(#hud.touch) #game { touch-action: none; }
@@ -925,9 +950,9 @@ body:has(#hud.touch) #game { touch-action: none; }
 #menu.touch .howto { padding-bottom: 10px; }
 /* Short boxes, such as a phone on its side: the tip moves up, clear of both thumbs. */
 @media (max-height: 420px) {
-  #hud.touch #coach { top: 52px; bottom: auto; }
-  #hud.touch #spellbar { bottom: 10px; }
-  #hud.touch #cast-name { bottom: 130px; }
+  #hud.touch #coach { top: calc(52px + env(safe-area-inset-top, 0px)); bottom: auto; }
+  #hud.touch #spellbar { bottom: calc(10px + env(safe-area-inset-bottom, 0px)); }
+  #hud.touch #cast-name { bottom: calc(130px + env(safe-area-inset-bottom, 0px)); }
 }
 /* The world label is in the same row as that tip: beside it where both fit, else it makes way. */
 @media (max-height: 420px) and (min-width: 760px) {
@@ -939,13 +964,13 @@ body:has(#hud.touch) #game { touch-action: none; }
 /* The box the arcade page plays a game in on a phone, about 366 by 229: only what is needed to play. */
 @media (max-height: 300px) {
   #hud:not(.touch) #planet-pill { display: none; }
-  #hud.touch #cast-name { bottom: 60px; font-size: 19px; }
-  #hud.hand #cast-name { left: 140px; bottom: 76px; font-size: 15px; }
+  #hud.touch #cast-name { bottom: calc(60px + env(safe-area-inset-bottom, 0px)); font-size: 19px; }
+  #hud.hand #cast-name { left: 140px; bottom: calc(76px + env(safe-area-inset-bottom, 0px)); font-size: 15px; }
   #hud.hand #coach b { flex: none; max-width: 78px; white-space: normal; }
-  #hud.touch #coach { left: 12px; max-width: calc(100vw - 92px); font-size: 12px; transform: translateY(10px); }
-  #hud.hand #coach { left: auto; right: 12px; bottom: 12px; max-width: calc(100vw - 56vh - 44px); font-size: 12px; transform: translateY(10px); }
+  #hud.touch #coach { left: calc(12px + env(safe-area-inset-left, 0px)); max-width: calc(100vw - 92px); font-size: 12px; transform: translateY(10px); }
+  #hud.hand #coach { left: auto; right: calc(12px + env(safe-area-inset-right, 0px)); bottom: calc(12px + env(safe-area-inset-bottom, 0px)); max-width: calc(100vw - 56vh - 44px); font-size: 12px; transform: translateY(10px); }
   #hud #coach.on { transform: none; }
-  #hud.hand #cam-wrap { bottom: 10px; }
+  #hud.hand #cam-wrap { bottom: calc(10px + env(safe-area-inset-bottom, 0px)); }
   #hud.hand #gesture-cue { top: 98px; }
   #loading { gap: 8px; }
   #loading .load-seal { width: 64px; height: 64px; }

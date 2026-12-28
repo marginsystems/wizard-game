@@ -22,6 +22,21 @@ const { walkSpeed: WALK, runSpeed: RUN, jumpSpeed: JUMP, gravity: GRAVITY } = RE
 const HEIGHT = 1.8;
 /** Lowest the follow camera goes over the ground, in metres: just over the tallest grass. */
 const CAMERA_CLEARANCE = 0.95;
+/** Upper bound on portrait vertical FOV so tall phones gain horizontal sightlines without fisheye distortion. */
+export const PORTRAIT_MAX_FOV = 84;
+
+/**
+ * Adapt vertical FOV for portrait viewports (`aspect < 1`) while leaving desktop / landscape
+ * (`aspect >= 1`) and invalid aspects 100% unchanged. Uses equal-area geometric scaling
+ * (`tan(base/2) / sqrt(aspect)`) capped at `PORTRAIT_MAX_FOV` (84 degrees).
+ */
+export function fitPortraitFov(baseFov: number, aspect: number): number {
+  if (!Number.isFinite(baseFov) || baseFov <= 0 || baseFov >= 180) return baseFov;
+  if (!Number.isFinite(aspect) || aspect <= 0 || aspect >= 1) return baseFov;
+  const halfRad = (baseFov * Math.PI) / 360;
+  const widened = (2 * Math.atan(Math.tan(halfRad) / Math.sqrt(aspect)) * 180) / Math.PI;
+  return Math.max(baseFov, Math.min(PORTRAIT_MAX_FOV, widened));
+}
 
 const UPPER = /spine00[23]|neck|head|shoulder|upper_arm|forearm|hand|f_|thumb/i;
 
@@ -88,7 +103,10 @@ export class Player {
   private lastCameraSubject = this.position.clone();
   private travelLens = 0;
   private strafeRoll = 0;
-  private reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  private reducedMotion: MediaQueryList | null =
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)')
+      : null;
   landKick = 0;
   /** True while rising/hovering to charge Zenith. */
   levitating = false;
@@ -97,8 +115,25 @@ export class Player {
   private chargingZenith = false;
   private headBone: THREE.Object3D | null = null;
   private wasGrounded = true;
+  private physics: Physics;
+  private readonly _moveForward = new THREE.Vector3();
+  private readonly _moveRight = new THREE.Vector3();
+  private readonly _moveWish = new THREE.Vector3();
+  private readonly _moveDesired = new THREE.Vector3();
+  private readonly _camDir = new THREE.Vector3();
+  private readonly _camRight = new THREE.Vector3();
+  private readonly _camEye = new THREE.Vector3();
+  private readonly _camPivot = new THREE.Vector3();
+  private readonly _camThird = new THREE.Vector3();
+  private readonly _camEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  private readonly _rayOrigin = { x: 0, y: 0, z: 0 };
+  private readonly _rayDir = { x: 0, y: 0, z: -1 };
+  private readonly _camRay = new RAPIER.Ray(this._rayOrigin, this._rayDir);
+  private _cameraBaseFov = 68;
 
-  constructor(private physics: Physics) {}
+  constructor(physics: Physics) {
+    this.physics = physics;
+  }
 
   /** Start the download before anything else is ready, then hand it to load(). tools/slim-character.mjs made the file. */
   static fetchModel(onBytes?: (loaded: number) => void): Promise<GLTF> {
@@ -322,8 +357,17 @@ export class Player {
     return this.staffTip.getWorldPosition(out);
   }
 
+  /** Last unadapted vertical base FOV computed by updateCamera(), for viewport resize synchronization. */
+  cameraBaseFov(): number {
+    return this._cameraBaseFov;
+  }
+
+  private feetInto(out: THREE.Vector3): THREE.Vector3 {
+    return out.set(this.position.x, this.position.y - HALF_HEIGHT - RADIUS, this.position.z);
+  }
+
   feet(out = new THREE.Vector3()): THREE.Vector3 {
-    return out.copy(this.position).setY(this.position.y - HALF_HEIGHT - RADIUS);
+    return this.feetInto(out);
   }
 
   update(dt: number, input: Input | null, lookEnabled: boolean): void {
@@ -334,9 +378,9 @@ export class Player {
     }
 
     // Wish direction from keys, relative to the camera yaw.
-    const f = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
-    const r = new THREE.Vector3(-f.z, 0, f.x);
-    const wish = new THREE.Vector3();
+    const f = this._moveForward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+    const r = this._moveRight.set(-f.z, 0, f.x);
+    const wish = this._moveWish.set(0, 0, 0);
     if (input) {
       if (input.held('KeyW', 'ArrowUp')) wish.add(f);
       if (input.held('KeyS', 'ArrowDown')) wish.sub(f);
@@ -352,7 +396,7 @@ export class Player {
     else if (wish.lengthSq() > 1) wish.normalize();
     const run = input?.keys.has('ShiftLeft') || input?.keys.has('ShiftRight') || this.handMove.forward > 0.88;
     const strafeInput = (input?.held('KeyD', 'ArrowRight') ? 1 : 0) - (input?.held('KeyA', 'ArrowLeft') ? 1 : 0) + this.handMove.strafe;
-    this.strafeRoll = this.reducedMotion.matches ? 0 : damp(this.strafeRoll, -strafeInput * 0.022, 8, dt);
+    this.strafeRoll = this.reducedMotion?.matches ? 0 : damp(this.strafeRoll, -strafeInput * 0.022, 8, dt);
     const speed = this.levitating ? WALK * 1.15 : run ? RUN : WALK;
     const accel = this.grounded ? 14 : this.levitating ? 6 : 3.5;
     this.velocity.x = damp(this.velocity.x, wish.x * speed, accel, dt);
@@ -369,7 +413,7 @@ export class Player {
       this.velocity.y = Math.max(this.time < this.featherFallUntil ? -7.5 : -45, this.velocity.y - g * dt);
     }
 
-    const desired = this.velocity.clone().multiplyScalar(dt);
+    const desired = this._moveDesired.copy(this.velocity).multiplyScalar(dt);
     this.controller.computeColliderMovement(this.collider, desired, RAPIER.QueryFilterFlags.EXCLUDE_SENSORS);
     const m = this.controller.computedMovement();
     this.position.x += m.x; this.position.y += m.y; this.position.z += m.z;
@@ -409,7 +453,7 @@ export class Player {
     let delta = this.facing - cur;
     delta = Math.atan2(Math.sin(delta), Math.cos(delta));
     this.root.rotation.y = cur + delta * (1 - Math.exp(-14 * dt));
-    this.root.position.copy(this.feet());
+    this.feetInto(this.root.position);
 
     this.animate(dt, moving, !!run, casting);
     this.crystalMat.color.lerp(this.staffGlowCol, 1 - Math.exp(-8 * dt));
@@ -432,17 +476,16 @@ export class Player {
 
   private animate(dt: number, moving: boolean, run: boolean, casting: boolean): void {
     const hs = Math.hypot(this.velocity.x, this.velocity.z);
-    const target: Record<Loco, number> = { idle: 0, walk: 0, jog: 0, sprint: 0, air: 0 };
-    if (!this.grounded) target.air = 1;
-    else if (!moving && hs < 0.6) target.idle = 1;
-    else if (run && hs > 6) target.sprint = 1;
-    else if (hs > 3.2) target.jog = 1;
-    else target.walk = 1;
+    let active: Loco = 'walk';
+    if (!this.grounded) active = 'air';
+    else if (!moving && hs < 0.6) active = 'idle';
+    else if (run && hs > 6) active = 'sprint';
+    else if (hs > 3.2) active = 'jog';
     this.castWeight = damp(this.castWeight, casting ? 1 : 0, casting ? 22 : 7, dt);
     this.chargeWeight = damp(this.chargeWeight, this.chargingZenith && !casting ? 1 : 0, 10, dt);
     const upperOverride = Math.min(1, this.castWeight + this.chargeWeight);
     for (const [k, pair] of this.loco) {
-      pair.weight = damp(pair.weight, target[k], 10, dt);
+      pair.weight = damp(pair.weight, k === active ? 1 : 0, 10, dt);
       pair.lower.setEffectiveWeight(pair.weight);
       pair.upper.setEffectiveWeight(pair.weight * (1 - upperOverride));
     }
@@ -458,40 +501,56 @@ export class Player {
     const hs = Math.hypot(this.velocity.x, this.velocity.z);
     this.bob += dt * (this.grounded ? hs * 1.7 : 0);
     this.landKick = damp(this.landKick, 0, 8, dt);
-    const dir = new THREE.Vector3(-Math.sin(this.yaw) * Math.cos(this.pitch), Math.sin(this.pitch), -Math.cos(this.yaw) * Math.cos(this.pitch));
-    const right = new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
+    const cosPitch = Math.cos(this.pitch);
+    const sinYaw = Math.sin(this.yaw);
+    const cosYaw = Math.cos(this.yaw);
+    const dir = this._camDir.set(-sinYaw * cosPitch, Math.sin(this.pitch), -cosYaw * cosPitch);
+    const right = this._camRight.set(cosYaw, 0, -sinYaw);
 
-    const eye = this.feet().add(new THREE.Vector3(0, 1.64, 0));
-    eye.y += Math.sin(this.bob) * 0.035 * t * Math.min(1, hs / 4) - this.landKick * 0.12 * t;
+    const eye = this.feetInto(this._camEye);
+    eye.y += 1.64 + Math.sin(this.bob) * 0.035 * t * Math.min(1, hs / 4) - this.landKick * 0.12 * t;
     eye.addScaledVector(right, Math.cos(this.bob * 0.5) * 0.03 * t * Math.min(1, hs / 4));
     eye.addScaledVector(dir, 0.12 * t);
 
-    const pivot = this.feet().add(new THREE.Vector3(0, 1.62, 0)).addScaledVector(right, this.levitating ? 0.25 : 0.6);
+    const pivot = this.feetInto(this._camPivot);
+    pivot.y += 1.62;
+    pivot.addScaledVector(right, this.levitating ? 0.25 : 0.6);
     // Pull back dramatically in third person during Zenith levitation so the blazing sun frames the scene!
     let dist = this.levitating ? 6.8 : 4.3;
-    const ray = new RAPIER.Ray(pivot, { x: -dir.x, y: -dir.y, z: -dir.z });
-    const hit = this.physics.world.castRay(ray, dist + 0.3, true, RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC | RAPIER.QueryFilterFlags.EXCLUDE_KINEMATIC);
+    this._rayOrigin.x = pivot.x;
+    this._rayOrigin.y = pivot.y;
+    this._rayOrigin.z = pivot.z;
+    this._rayDir.x = -dir.x;
+    this._rayDir.y = -dir.y;
+    this._rayDir.z = -dir.z;
+    const hit = this.physics.world.castRay(this._camRay, dist + 0.3, true, RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC | RAPIER.QueryFilterFlags.EXCLUDE_KINEMATIC);
     if (hit) dist = Math.max(0.8, hit.timeOfImpact - 0.3);
     this.camDist.target = dist;
     if (this.camDist.value > dist) this.camDist.value = dist;
     const d = this.camDist.update(dt);
-    const third = pivot.clone().addScaledVector(dir, -d);
+    const third = this._camThird.copy(pivot).addScaledVector(dir, -d);
     // Looking up swings the camera down behind the player: keep it above the meadow, not in among the blades.
     third.y = Math.max(third.y, heightAt(third.x, third.z) + CAMERA_CLEARANCE);
 
     camera.position.lerpVectors(third, eye, t).add(shakeOffset);
-    camera.quaternion.setFromEuler(new THREE.Euler(this.pitch + shakeRot.x, this.yaw + shakeRot.y, shakeRot.z + this.strafeRoll * t, 'YXZ'));
+    this._camEuler.set(this.pitch + shakeRot.x, this.yaw + shakeRot.y, shakeRot.z + this.strafeRoll * t, 'YXZ');
+    camera.quaternion.setFromEuler(this._camEuler);
     // Measure horizontal distance actually covered so a blocked player settles back to rest.
     const distance = Math.hypot(this.position.x - this.lastCameraSubject.x, this.position.z - this.lastCameraSubject.z);
     this.lastCameraSubject.copy(this.position);
     const speed = dt > 0 && distance < RUN * dt * 1.5 ? distance / dt : 0;
     const travel = THREE.MathUtils.smoothstep(speed, 0.5, RUN);
-    this.travelLens = this.reducedMotion.matches ? 0 : damp(this.travelLens, travel, travel > this.travelLens ? 3.5 : 5.5, dt);
-    camera.fov = 68 + t * 6 + this.travelLens * (3.8 + t) + fovKick * 14;
-    camera.updateProjectionMatrix();
+    this.travelLens = this.reducedMotion?.matches ? 0 : damp(this.travelLens, travel, travel > this.travelLens ? 3.5 : 5.5, dt);
+    const baseFov = 68 + t * 6 + this.travelLens * (3.8 + t) + fovKick * 14;
+    this._cameraBaseFov = baseFov;
+    const nextFov = fitPortraitFov(baseFov, camera.aspect);
+    if (Math.abs(camera.fov - nextFov) > 1e-4) {
+      camera.fov = nextFov;
+      camera.updateProjectionMatrix();
+    }
 
     // Hide the body once the camera is inside the head.
-    this.model.visible = t < 0.55;
+    if (this.model) this.model.visible = t < 0.55;
     void this.headBone;
     return this.travelLens;
   }
