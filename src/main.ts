@@ -43,6 +43,7 @@ import { Segments } from './segments.ts';
 import { applyValleyBounce, createValleyBounceController, patchValleyMaterial, type ValleyBounceController } from './render/valley-bounce.ts';
 import { buildValleyBounceScene, resolveValleyBounceTheme } from './render/valley-bounce-scene.ts';
 import { AutoInstancer } from './render/auto-instance.ts';
+import { buildPrograms } from './render/build-programs.ts';
 import { createBounceWorker } from './render/bounce-worker.ts';
 import { createFrameLifecycle, disposeRenderer, disposeSceneResources } from './lifecycle.ts';
 
@@ -406,7 +407,7 @@ async function main(): Promise<void> {
 
   // Warm the valley, spells and breakable pieces together. Compiling the valley separately would
   // traverse it twice and cost a second full post-processing and shadow pass before the menu.
-  await step(0.82);
+  await step(0.7);
   if (lifecycle.disposed) return;
   {
     const mats = new Set<THREE.Material>();
@@ -417,17 +418,9 @@ async function main(): Promise<void> {
     const effects = [...fx.warmMaterials(), ...spells.warmMaterials()];
     await chunks.prewarm(scene, camera, mats, effects, spells.warmObjects(), async () => {
       if (lifecycle.disposed) return;
-      // Match the composer's render target: drawing directly to the screen uses different programs.
-      const target = renderer.getRenderTarget();
-      renderer.setRenderTarget(post.composer.readBuffer);
-      const linked = renderer.compileAsync(scene, camera);
-      renderer.setRenderTarget(target);
-      let timeout: number | undefined;
-      try {
-        await Promise.race([linked, new Promise((r) => { timeout = window.setTimeout(r, 20_000); })]);
-      } finally {
-        clearTimeout(timeout);
-      }
+      // On a phone's first visit this is most of the wait, so it has a good part of the bar and moves it.
+      await buildPrograms(renderer, scene, camera, post.composer.readBuffer,
+        (share) => progress(0.7 + 0.24 * share, share < 0.4 ? undefined : 'Loosening the old stones'), () => lifecycle.disposed);
       if (lifecycle.disposed) return;
       await step(0.94);
       if (lifecycle.disposed) return;
