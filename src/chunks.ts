@@ -123,10 +123,18 @@ export class Chunks {
   private wholeAreas = new Map<Blueprint, number>();
   /** Heavy breaks per frame are limited so a chain reaction cannot stall a frame. */
   private breaksThisFrame = 0;
+  private physics: Physics;
+  private fx: Effects;
+  private sfx: Sfx;
   private batches = new ChunkBatches(this.group);
 
-  constructor(private physics: Physics, private fx: Effects, private sfx: Sfx) {
+  constructor(physics: Physics, fx: Effects, sfx: Sfx) {
+    this.physics = physics;
+    this.fx = fx;
+    this.sfx = sfx;
     this.group.name = 'chunks';
+    this.group.updateMatrix();
+    this.group.matrixAutoUpdate = false;
   }
 
   // ---- Buildings ----

@@ -10,6 +10,34 @@ import type { SpellKind } from '../hand/gestures.ts';
 import type { Chunks } from '../chunks.ts';
 import { REMIX } from '../remix.config.ts';
 
+const _v0 = new THREE.Vector3();
+const _v1 = new THREE.Vector3();
+const _v2 = new THREE.Vector3();
+const _colSporeA = new THREE.Color(4.0, 1.5, 3.2);
+const _colSporeB = new THREE.Color(1.4, 4.2, 3.2);
+const _colToadRing = new THREE.Color(4.0, 1.4, 3.2);
+const _colCrystal = new THREE.Color(3.4, 1.3, 4.8);
+const _colCrystalRespawn = new THREE.Color(3.2, 1.4, 4.8);
+const _colElectro = new THREE.Color(1.2, 2.8, 5.5);
+const _colGold = new THREE.Color(4.5, 3.2, 0.5);
+const _colSplash = new THREE.Color(0.85, 0.96, 1);
+
+function rayHitsSphere(
+  origin: THREE.Vector3,
+  dir: THREE.Vector3,
+  cx: number,
+  cy: number,
+  cz: number,
+  radius: number,
+  maxDist: number,
+): boolean {
+  const ocx = cx - origin.x, ocy = cy - origin.y, ocz = cz - origin.z;
+  const t = ocx * dir.x + ocy * dir.y + ocz * dir.z;
+  if (t <= 1 || t >= maxDist) return false;
+  const dx = ocx - dir.x * t, dy = ocy - dir.y * t, dz = ocz - dir.z * t;
+  return dx * dx + dy * dy + dz * dz < radius * radius;
+}
+
 export interface CreatureEvent {
   banner: string;
   colour: string;
@@ -162,14 +190,20 @@ export class ValleyCreatures {
   private guardianMossMat!: THREE.MeshStandardMaterial;
   private crystals: ArcaneCrystal[] = [];
   private guardian: Guardian;
+  private fx: Effects;
+  private sfx: Sfx;
+  private chunks: Chunks;
   private time = 0;
   private ambientTimer = 4.5;
 
-  constructor(private fx: Effects, private sfx: Sfx, private chunks: Chunks) {
+  constructor(fx: Effects, sfx: Sfx, chunks: Chunks) {
+    this.fx = fx;
+    this.sfx = sfx;
+    this.chunks = chunks;
     this.group.name = 'creatures';
+    this.group.updateMatrix();
+    this.group.matrixAutoUpdate = false;
     this.group.add(this.meadowGroup, this.marsGroup, this.aetherGroup);
-    this.marsGroup.visible = false;
-    this.aetherGroup.visible = false;
     const rand = mulberry32(2026);
     this.spawnSheep(rand);
     this.spawnChickens(rand);
@@ -179,14 +213,26 @@ export class ValleyCreatures {
     this.spawnCrystals(rand);
     this.guardian = this.createGuardian(...REMIX.guardian.spot);
     this.group.add(this.guardian.root);
+    this.marsGroup.updateMatrixWorld(true);
+    this.aetherGroup.updateMatrixWorld(true);
+    this.setGroupActive(this.meadowGroup, true);
+    this.setGroupActive(this.marsGroup, false);
+    this.setGroupActive(this.aetherGroup, false);
+  }
+
+  private setGroupActive(g: THREE.Group, active: boolean): void {
+    g.visible = active;
+    g.matrixAutoUpdate = active;
+    g.matrixWorldAutoUpdate = active;
+    if (active) g.updateMatrixWorld(true);
   }
 
   /** Swap active planet life forms & Guardian/toadstool theme cleanly (zero reload!). */
   setPlanet(p: PlanetId): void {
     this.planet = p;
-    this.meadowGroup.visible = p === 'meadow';
-    this.marsGroup.visible = p === 'mars';
-    this.aetherGroup.visible = p === 'aether';
+    this.setGroupActive(this.meadowGroup, p === 'meadow');
+    this.setGroupActive(this.marsGroup, p === 'mars');
+    this.setGroupActive(this.aetherGroup, p === 'aether');
     if (p === 'meadow') {
       this.toadCapMat.color.setHex(0xe8435b); this.toadCapMat.emissive.setHex(0x520b24);
     } else if (p === 'mars') {
@@ -210,29 +256,24 @@ export class ValleyCreatures {
     return this.crystals.map((cr) => cr.alive);
   }
 
-  /** Fast ray check so the crosshair subtly reacts when aiming at the Guardian, a crystal, or a creature. */
+  /** Fast zero-alloc ray check so the crosshair subtly reacts when aiming at the Guardian, a crystal, or a creature. */
   aimQuery(origin: THREE.Vector3, dir: THREE.Vector3, maxDist = 48): CreatureAimKind {
     const g = this.guardian;
-    if (g.state !== 'dead') {
-      const gp = g.pos.clone().add(new THREE.Vector3(0, 2.0, 0));
-      const t = gp.clone().sub(origin).dot(dir);
-      if (t > 1 && t < maxDist && gp.distanceTo(origin.clone().addScaledVector(dir, t)) < 1.9) return 'boss';
+    if (g.state !== 'dead' && rayHitsSphere(origin, dir, g.pos.x, g.pos.y + 2.0, g.pos.z, 1.9, maxDist)) {
+      return 'boss';
     }
     for (const cr of this.crystals) {
-      if (!cr.alive) continue;
-      const cp = cr.pos.clone().add(new THREE.Vector3(0, 1.3, 0));
-      const t = cp.clone().sub(origin).dot(dir);
-      if (t > 1 && t < maxDist && cp.distanceTo(origin.clone().addScaledVector(dir, t)) < 1.05) return 'crystal';
+      if (cr.alive && rayHitsSphere(origin, dir, cr.pos.x, cr.pos.y + 1.3, cr.pos.z, 1.05, maxDist)) {
+        return 'crystal';
+      }
     }
-    for (const s of this.sheep) {
-      const sp = s.pos.clone().add(new THREE.Vector3(0, 0.7, 0));
-      const t = sp.clone().sub(origin).dot(dir);
-      if (t > 1 && t < maxDist && sp.distanceTo(origin.clone().addScaledVector(dir, t)) < 0.85) return 'creature';
-    }
-    for (const c of this.chickens) {
-      const cp = c.pos.clone().add(new THREE.Vector3(0, 0.4, 0));
-      const t = cp.clone().sub(origin).dot(dir);
-      if (t > 1 && t < maxDist && cp.distanceTo(origin.clone().addScaledVector(dir, t)) < 0.55) return 'creature';
+    if (this.planet === 'meadow') {
+      for (const s of this.sheep) {
+        if (rayHitsSphere(origin, dir, s.pos.x, s.pos.y + 0.7, s.pos.z, 0.85, maxDist)) return 'creature';
+      }
+      for (const c of this.chickens) {
+        if (rayHitsSphere(origin, dir, c.pos.x, c.pos.y + 0.4, c.pos.z, 0.55, maxDist)) return 'creature';
+      }
     }
     return null;
   }
@@ -258,6 +299,8 @@ export class ValleyCreatures {
       const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.62, 1.05, 10), stemMat);
       stem.position.y = 0.5;
       stem.castShadow = stem.receiveShadow = true;
+      stem.updateMatrix();
+      stem.matrixAutoUpdate = false;
       root.add(stem);
 
       // Oversized bouncy cartoon spotted cap
@@ -302,9 +345,17 @@ export class ValleyCreatures {
         mc.translate(mx, my + 0.22, mz);
         miniCaps.push(mc);
       }
-      root.add(new THREE.Mesh(mergeGeometries(miniStems), stemMat), new THREE.Mesh(mergeGeometries(miniCaps), ringCapMat));
+      const miniStemMesh = new THREE.Mesh(mergeGeometries(miniStems), stemMat);
+      miniStemMesh.updateMatrix();
+      miniStemMesh.matrixAutoUpdate = false;
+      const miniCapMesh = new THREE.Mesh(mergeGeometries(miniCaps), ringCapMat);
+      miniCapMesh.updateMatrix();
+      miniCapMesh.matrixAutoUpdate = false;
+      root.add(miniStemMesh, miniCapMesh);
       for (const g of miniStems) g.dispose();
       for (const g of miniCaps) g.dispose();
+      root.updateMatrix();
+      root.matrixAutoUpdate = false;
 
       this.group.add(root);
       this.toadstools.push({ root, cap, pos: new THREE.Vector3(x, y, z), bounceAnim: 0, cooldown: 0 });
@@ -443,6 +494,8 @@ export class ValleyCreatures {
       const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.62, 0.68, 6), stoneMat);
       pedestal.position.y = 0.34;
       pedestal.castShadow = pedestal.receiveShadow = true;
+      pedestal.updateMatrix();
+      pedestal.matrixAutoUpdate = false;
       root.add(pedestal);
 
       const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.55, 0), gemMat);
@@ -454,6 +507,8 @@ export class ValleyCreatures {
       const halo = new THREE.Mesh(new THREE.RingGeometry(0.68, 0.82, 24), haloMat);
       halo.position.y = 1.52;
       root.add(halo);
+      root.updateMatrix();
+      root.matrixAutoUpdate = false;
 
       this.group.add(root);
       this.crystals.push({
@@ -1116,12 +1171,12 @@ export class ValleyCreatures {
     for (const sl of this.slimes) {
       // Spiral toward an open Black Hole!
       if (hole) {
-        const toH = hole.clone().sub(sl.pos);
-        const d = toH.length();
+        _v0.subVectors(hole, sl.pos);
+        const d = _v0.length();
         if (d < 22 && d > 1.8) {
           sl.flying = true;
-          const dir = toH.divideScalar(d);
-          sl.vel.addScaledVector(dir, (1 - d / 22) * 28 * dt);
+          _v0.divideScalar(d);
+          sl.vel.addScaledVector(_v0, (1 - d / 22) * 28 * dt);
         }
       }
       if (sl.flying) {
@@ -1149,11 +1204,14 @@ export class ValleyCreatures {
       const hop = Math.max(0, Math.sin(sl.hopPhase));
       const squish = Math.cos(sl.hopPhase);
       if (flee) {
-        const away = sl.pos.clone().sub(playerPos).setY(0).normalize();
-        sl.rotY = lerpAngle(sl.rotY, Math.atan2(away.x, away.z), 6 * dt);
+        _v0.subVectors(sl.pos, playerPos);
+        _v0.y = 0;
+        _v0.normalize();
+        sl.rotY = lerpAngle(sl.rotY, Math.atan2(_v0.x, _v0.z), 6 * dt);
       } else if (Math.sin(sl.hopPhase) < -0.95) {
-        const toHome = sl.home.clone().sub(sl.pos).setY(0);
-        sl.rotY = toHome.length() > 7 ? Math.atan2(toHome.x, toHome.z) : sl.rotY + (Math.random() - 0.5) * 1.4;
+        _v0.subVectors(sl.home, sl.pos);
+        _v0.y = 0;
+        sl.rotY = _v0.length() > 7 ? Math.atan2(_v0.x, _v0.z) : sl.rotY + (Math.random() - 0.5) * 1.4;
       }
       if (hop > 0.05) {
         const spd = flee ? 4.4 : 1.9;
@@ -1174,9 +1232,9 @@ export class ValleyCreatures {
       j.phase += dt * 1.65;
       const pulse = Math.sin(j.phase);
       if (hole) {
-        const toH = hole.clone().sub(j.pos);
-        const d = toH.length();
-        if (d < 24 && d > 2.0) j.vel.addScaledVector(toH.divideScalar(d), (1 - d / 24) * 20 * dt);
+        _v0.subVectors(hole, j.pos);
+        const d = _v0.length();
+        if (d < 24 && d > 2.0) j.vel.addScaledVector(_v0.divideScalar(d), (1 - d / 24) * 20 * dt);
       }
       // Gently drift back toward home orbit + bob vertically with pulsing bell!
       const tx = j.home.x + Math.cos(this.time * 0.28 + j.phase) * 5.2;
@@ -1199,8 +1257,10 @@ export class ValleyCreatures {
       b.hopPhase += dt * 3.8;
       const dP = b.pos.distanceTo(playerPos);
       if (dP < 6.5) {
-        const away = b.pos.clone().sub(playerPos).setY(0).normalize();
-        b.rotY = lerpAngle(b.rotY, Math.atan2(away.x, away.z), 7 * dt);
+        _v0.subVectors(b.pos, playerPos);
+        _v0.y = 0;
+        _v0.normalize();
+        b.rotY = lerpAngle(b.rotY, Math.atan2(_v0.x, _v0.z), 7 * dt);
       }
       const hop = Math.max(0, Math.sin(b.hopPhase));
       b.vel.y -= 11.5 * dt; // Dreamy low Aether gravity!
@@ -1230,11 +1290,13 @@ export class ValleyCreatures {
       // Subtle ambient floating neon fairy spores around each mushroom
       if (Math.random() < dt * 2.2) {
         const a = Math.random() * Math.PI * 2;
+        _v0.set(m.pos.x + Math.cos(a) * 1.5, m.pos.y + 0.7 + Math.random() * 0.9, m.pos.z + Math.sin(a) * 1.5);
+        _v1.set(0, 0.55 + Math.random() * 0.4, 0);
         this.fx.glow.spawn({
-          pos: m.pos.clone().add(new THREE.Vector3(Math.cos(a) * 1.5, 0.7 + Math.random() * 0.9, Math.sin(a) * 1.5)),
-          vel: new THREE.Vector3(0, 0.55 + Math.random() * 0.4, 0),
+          pos: _v0,
+          vel: _v1,
           life: 1.4, size: 0.14, sizeEnd: 0,
-          colour: Math.random() < 0.5 ? new THREE.Color(4.0, 1.5, 3.2) : new THREE.Color(1.4, 4.2, 3.2),
+          colour: Math.random() < 0.5 ? _colSporeA : _colSporeB,
           drag: 0.8,
         });
       }
@@ -1247,8 +1309,8 @@ export class ValleyCreatures {
           m.cooldown = 0.85;
           m.bounceAnim = 1;
           this.sfx.boing(m.pos);
-          this.spawnSpores(m.pos.clone().add(new THREE.Vector3(0, 1.5, 0)), 42);
-          this.fx.ring(m.pos.clone().add(new THREE.Vector3(0, 1.2, 0)), new THREE.Vector3(0, 1, 0), new THREE.Color(4.0, 1.4, 3.2), 0.5, 4.5, 0.45, 0.25);
+          this.spawnSpores(_v0.set(m.pos.x, m.pos.y + 1.5, m.pos.z), 42);
+          this.fx.ring(_v0.set(m.pos.x, m.pos.y + 1.2, m.pos.z), _v1.set(0, 1, 0), _colToadRing, 0.5, 4.5, 0.45, 0.25);
           this.fx.shake(0.28);
           this.onPlayerLaunch?.(new THREE.Vector3(dx * 2.4, REMIX.toadstools.launchSpeed, dz * 2.4), 3.4);
           this.onEvent?.({ banner: REMIX.toadstools.text, colour: '#ff8ec7' });
@@ -1266,7 +1328,7 @@ export class ValleyCreatures {
           cr.gem.visible = true;
           cr.halo.visible = true;
           cr.gem.scale.set(0.1, 0.1, 0.1);
-          this.fx.sparks(cr.pos.clone().add(new THREE.Vector3(0, 1.4, 0)), new THREE.Color(3.2, 1.4, 4.8), 16, 6, 0.22);
+          this.fx.sparks(_v0.set(cr.pos.x, cr.pos.y + 1.4, cr.pos.z), _colCrystalRespawn, 16, 6, 0.22);
           respawned = true;
         }
         continue;
@@ -1281,10 +1343,12 @@ export class ValleyCreatures {
       cr.halo.rotation.z -= dt * 2.1;
       cr.halo.rotation.x = Math.PI * 0.36 + Math.sin(this.time * 1.8 + cr.phase) * 0.22;
       if (Math.random() < dt * 3.5) {
+        _v0.set(cr.pos.x + (Math.random() - 0.5) * 0.8, cr.pos.y + hover, cr.pos.z + (Math.random() - 0.5) * 0.8);
+        _v1.set(0, 0.8, 0);
         this.fx.glow.spawn({
-          pos: cr.pos.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.8, hover, (Math.random() - 0.5) * 0.8)),
-          vel: new THREE.Vector3(0, 0.8, 0), life: 0.7, size: 0.15, sizeEnd: 0,
-          colour: new THREE.Color(3.4, 1.3, 4.8), drag: 1,
+          pos: _v0,
+          vel: _v1, life: 0.7, size: 0.15, sizeEnd: 0,
+          colour: _colCrystal, drag: 1,
         });
       }
     }
@@ -1296,14 +1360,14 @@ export class ValleyCreatures {
       s.baaCooldown = Math.max(0, s.baaCooldown - dt);
       // Swirling Black Hole pulls nearby sheep right off the ground in comedic spiral orbits!
       if (hole) {
-        const toH = hole.clone().sub(s.pos);
-        const d = toH.length();
+        _v0.subVectors(hole, s.pos);
+        const d = _v0.length();
         if (d < 22 && d > 1.8) {
           s.state = 'flying';
-          const dir = toH.divideScalar(d);
-          const swirl = new THREE.Vector3(-dir.z, 0.35, dir.x).normalize();
+          _v0.divideScalar(d);
+          _v1.set(-_v0.z, 0.35, _v0.x).normalize();
           const pull = (1 - d / 22) * 32 * dt;
-          s.vel.addScaledVector(dir, pull).addScaledVector(swirl, pull * 0.65);
+          s.vel.addScaledVector(_v0, pull).addScaledVector(_v1, pull * 0.65);
           s.spin.set(8, 10, -7);
           if (s.baaCooldown <= 0) { this.sfx.sheepBaa(true, s.pos); s.baaCooldown = 1.6; }
         }
@@ -1318,17 +1382,20 @@ export class ValleyCreatures {
       const curScale = damp(s.woolGroup.scale.x, targetWool, 7, dt);
       s.woolGroup.scale.setScalar(curScale);
       if (this.time < s.electroUntil && Math.random() < dt * 10) {
+        _v0.set(s.pos.x + (Math.random() - 0.5) * 0.8, s.pos.y + 0.75, s.pos.z + (Math.random() - 0.5) * 0.8);
         this.fx.glow.spawn({
-          pos: s.pos.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.8, 0.75, (Math.random() - 0.5) * 0.8)),
-          vel: randomInSphere(new THREE.Vector3(), 1.8),
-          life: 0.22, size: 0.16, sizeEnd: 0, colour: new THREE.Color(1.2, 2.8, 5.5), drag: 3,
+          pos: _v0,
+          vel: randomInSphere(_v1, 1.8),
+          life: 0.22, size: 0.16, sizeEnd: 0, colour: _colElectro, drag: 3,
         });
       }
       // Rare Golden Sheep shimmer motes!
       if (s.golden && s.woolGroup.visible && Math.random() < dt * 5) {
+        _v0.set(s.pos.x + (Math.random() - 0.5) * 0.7, s.pos.y + 0.8, s.pos.z + (Math.random() - 0.5) * 0.7);
+        _v1.set(0, 0.9, 0);
         this.fx.glow.spawn({
-          pos: s.pos.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.7, 0.8, (Math.random() - 0.5) * 0.7)),
-          vel: new THREE.Vector3(0, 0.9, 0), life: 0.7, size: 0.14, sizeEnd: 0, colour: new THREE.Color(4.5, 3.2, 0.5), drag: 1,
+          pos: _v0,
+          vel: _v1, life: 0.7, size: 0.14, sizeEnd: 0, colour: _colGold, drag: 1,
         });
       }
       // Big shocked googly eyes when fleeing, flying, sheared or electro-puffed!
@@ -1350,11 +1417,13 @@ export class ValleyCreatures {
             s.vel.x *= 0.65; s.vel.z *= 0.65;
             if (streamInfo(s.pos.x, s.pos.z).d < STREAM_HALF_WIDTH + 0.6) {
               this.sfx.splash(0.85, s.pos);
+              _v0.set(s.pos.x, s.pos.y + 0.3, s.pos.z);
               for (let k = 0; k < 14; k++) {
+                randomInSphere(_v1, 2.6).y += 5.5;
                 this.fx.smoke.spawn({
-                  pos: s.pos.clone().add(new THREE.Vector3(0, 0.3, 0)),
-                  vel: randomInSphere(new THREE.Vector3(), 2.6).add(new THREE.Vector3(0, 5.5, 0)),
-                  life: 0.7, size: 0.32, sizeEnd: 0.75, colour: new THREE.Color(0.85, 0.96, 1), alpha: 0.75, gravity: 14, drag: 1,
+                  pos: _v0,
+                  vel: _v1,
+                  life: 0.7, size: 0.32, sizeEnd: 0.75, colour: _colSplash, alpha: 0.75, gravity: 14, drag: 1,
                 });
               }
             } else {
@@ -1386,21 +1455,23 @@ export class ValleyCreatures {
       s.timer -= dt;
       let moveSpeed = 0;
       if (s.state === 'flee') {
-        const away = s.pos.clone().sub(playerPos).setY(0);
-        if (away.lengthSq() > 0.01) {
-          away.normalize();
-          const wantYaw = Math.atan2(away.x, away.z);
+        _v0.subVectors(s.pos, playerPos);
+        _v0.y = 0;
+        if (_v0.lengthSq() > 0.01) {
+          _v0.normalize();
+          const wantYaw = Math.atan2(_v0.x, _v0.z);
           s.rotY = lerpAngle(s.rotY, wantYaw, 9 * dt);
         }
         moveSpeed = this.time < s.shearedUntil ? REMIX.sheep.shornFleeSpeed : REMIX.sheep.fleeSpeed;
         if (s.timer <= 0 && dPlayer > 11) { s.state = 'graze'; s.timer = 2 + Math.random() * 3; }
       } else if (s.state === 'wander') {
-        const toT = s.target.clone().sub(s.pos).setY(0);
-        if (toT.length() < 0.7 || s.timer <= 0) {
+        _v0.subVectors(s.target, s.pos);
+        _v0.y = 0;
+        if (_v0.lengthSq() < 0.49 || s.timer <= 0) {
           s.state = 'graze';
           s.timer = 2.5 + Math.random() * 4;
         } else {
-          s.rotY = lerpAngle(s.rotY, Math.atan2(toT.x, toT.z), 4 * dt);
+          s.rotY = lerpAngle(s.rotY, Math.atan2(_v0.x, _v0.z), 4 * dt);
           moveSpeed = REMIX.sheep.walkSpeed;
         }
       } else {
@@ -1448,8 +1519,10 @@ export class ValleyCreatures {
       c.cluckCooldown = Math.max(0, c.cluckCooldown - dt);
       const dPlayer = c.pos.distanceTo(playerPos);
       if (dPlayer < 4.5 && c.state !== 'flutter') {
-        const away = c.pos.clone().sub(playerPos).setY(0).normalize();
-        c.vel.set(away.x * 5.2, 5.2, away.z * 5.2);
+        _v0.subVectors(c.pos, playerPos);
+        _v0.y = 0;
+        _v0.normalize();
+        c.vel.set(_v0.x * 5.2, 5.2, _v0.z * 5.2);
         c.state = 'flutter';
         c.timer = 1.8;
         if (c.cluckCooldown <= 0) { this.sfx.chickenCluck(true, c.pos); c.cluckCooldown = 1.4; }
@@ -1481,12 +1554,13 @@ export class ValleyCreatures {
       c.leftWing.rotation.z = damp(c.leftWing.rotation.z, 0.1, 10, dt);
       c.rightWing.rotation.z = damp(c.rightWing.rotation.z, -0.1, 10, dt);
       if (c.state === 'walk') {
-        const toT = c.target.clone().sub(c.pos).setY(0);
-        if (toT.length() < 0.5 || c.timer <= 0) {
+        _v0.subVectors(c.target, c.pos);
+        _v0.y = 0;
+        if (_v0.lengthSq() < 0.25 || c.timer <= 0) {
           c.state = 'peck';
           c.timer = 1.5 + Math.random() * 2.5;
         } else {
-          c.rotY = lerpAngle(c.rotY, Math.atan2(toT.x, toT.z), 8 * dt);
+          c.rotY = lerpAngle(c.rotY, Math.atan2(_v0.x, _v0.z), 8 * dt);
           c.pos.x += Math.sin(c.rotY) * 1.9 * dt;
           c.pos.z += Math.cos(c.rotY) * 1.9 * dt;
         }
@@ -1545,10 +1619,11 @@ export class ValleyCreatures {
     }
     // Lumber-chasing & telegraphed Ground-Slam attack!
     g.slamCooldown = Math.max(0, g.slamCooldown - dt);
-    const toP = playerPos.clone().sub(g.pos).setY(0);
-    const dist = toP.length();
+    _v0.subVectors(playerPos, g.pos);
+    _v0.y = 0;
+    const dist = _v0.length();
     if (dist > 0.1 && g.state !== 'slam') {
-      g.rotY = lerpAngle(g.rotY, Math.atan2(toP.x, toP.z), 3.2 * dt);
+      g.rotY = lerpAngle(g.rotY, Math.atan2(_v0.x, _v0.z), 3.2 * dt);
     }
     if (g.state === 'slam') {
       g.timer -= dt;
@@ -1565,25 +1640,27 @@ export class ValleyCreatures {
         g.torso.position.y = damp(g.torso.position.y, 1.24, 22, dt);
         if (!g.slammed) {
           g.slammed = true;
-          const slamAt = g.pos.clone().add(new THREE.Vector3(Math.sin(g.rotY) * 1.4, 0.25, Math.cos(g.rotY) * 1.4));
-          this.sfx.guardianStomp(slamAt);
-          this.fx.ring(slamAt, new THREE.Vector3(0, 1, 0), new THREE.Color(4.0, 1.8, 0.4), 0.8, 9.5, 0.55, 0.28);
-          this.fx.dust(slamAt, 3.2, 34);
-          this.fx.sparks(slamAt.clone().add(new THREE.Vector3(0, 0.4, 0)), new THREE.Color(4.5, 2.2, 0.5), 32, 12, 0.32, 8);
-          this.fx.shakeAt(slamAt, playerPos, 0.8, 34);
+          _v1.set(g.pos.x + Math.sin(g.rotY) * 1.4, g.pos.y + 0.25, g.pos.z + Math.cos(g.rotY) * 1.4);
+          this.sfx.guardianStomp(_v1);
+          this.fx.ring(_v1, _v2.set(0, 1, 0), new THREE.Color(4.0, 1.8, 0.4), 0.8, 9.5, 0.55, 0.28);
+          this.fx.dust(_v1, 3.2, 34);
+          this.fx.sparks(_v2.set(_v1.x, _v1.y + 0.4, _v1.z), new THREE.Color(4.5, 2.2, 0.5), 32, 12, 0.32, 8);
+          this.fx.shakeAt(_v1, playerPos, 0.8, 34);
           // Toss any nearby sheep & playfully bounce the player back!
           for (const s of this.sheep) {
-            if (s.pos.distanceTo(slamAt) < 10) {
-              const out = s.pos.clone().sub(slamAt).setY(0).normalize();
-              s.vel.set(out.x * 11, 11, out.z * 11);
+            if (s.pos.distanceTo(_v1) < 10) {
+              _v2.subVectors(s.pos, _v1);
+              _v2.y = 0;
+              _v2.normalize();
+              s.vel.set(_v2.x * 11, 11, _v2.z * 11);
               s.spin.set(6, 8, -5);
               s.state = 'flying';
               s.timer = 3.0;
             }
           }
           if (dist < REMIX.guardian.slamReach) {
-            const away = toP.clone().normalize();
-            this.onPlayerLaunch?.(new THREE.Vector3(away.x * 11, 8.2, away.z * 11), 1.4);
+            const inv = dist > 1e-4 ? 1 / dist : 1;
+            this.onPlayerLaunch?.(new THREE.Vector3(_v0.x * inv * 11, 8.2, _v0.z * inv * 11), 1.4);
           }
         }
       }
@@ -1608,7 +1685,7 @@ export class ValleyCreatures {
       const sign = stepSin >= 0 ? 1 : -1;
       if (sign !== g.lastStepSign) {
         g.lastStepSign = sign;
-        this.fx.dust(g.pos.clone(), 1.4, 8);
+        this.fx.dust(g.pos, 1.4, 8);
         this.fx.shakeAt(g.pos, playerPos, 0.25, 36);
       }
     } else if (g.slamCooldown <= 0) {
@@ -1636,9 +1713,10 @@ function lerpAngle(cur: number, target: number, k: number): number {
 }
 
 function distPointToSegment(p: THREE.Vector3, a: THREE.Vector3, b: THREE.Vector3): number {
-  const ab = b.clone().sub(a);
-  const lenSq = ab.lengthSq();
+  const abx = b.x - a.x, aby = b.y - a.y, abz = b.z - a.z;
+  const lenSq = abx * abx + aby * aby + abz * abz;
   if (lenSq < 1e-4) return p.distanceTo(a);
-  const t = Math.max(0, Math.min(1, p.clone().sub(a).dot(ab) / lenSq));
-  return p.distanceTo(a.clone().addScaledVector(ab, t));
+  const t = Math.max(0, Math.min(1, ((p.x - a.x) * abx + (p.y - a.y) * aby + (p.z - a.z) * abz) / lenSq));
+  const dx = p.x - (a.x + abx * t), dy = p.y - (a.y + aby * t), dz = p.z - (a.z + abz * t);
+  return Math.hypot(dx, dy, dz);
 }

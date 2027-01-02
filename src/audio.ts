@@ -50,10 +50,19 @@ const BANK: Record<SoundName, SoundDef> = {
   ambience:        { files: ['ambience'],                                 gain: 1,    voices: 1, gap: 0 },
 };
 
-const AUDIO_DIR = `${import.meta.env.BASE_URL}assets/audio/`;
+const BASE_URL = typeof import.meta.env !== 'undefined' ? import.meta.env.BASE_URL : './';
+const AUDIO_DIR = `${BASE_URL}assets/audio/`;
 const MUTE_KEY = 'wizard-game.muted';
 const { master: MASTER_GAIN, music: MUSIC_GAIN, ambience: AMBIENCE_GAIN } = REMIX.sound;
 const PITCH_JITTER = 0.06;
+const MAX_DECODE_CONCURRENCY = 2;
+
+/** Priority order for bounded SFX decoding: UI chime + core combat + ambience first. */
+const DECODE_ORDER: readonly SoundName[] = [
+  'chime', 'ambience', 'cleave', 'fireballCast', 'fireballExplode',
+  'woodBreak', 'stoneBreak', 'debris', 'forcePush', 'meteorIncoming',
+  'meteorImpact', 'fireLoop', 'music',
+];
 
 interface Voice { src: AudioBufferSourceNode; gain: GainNode; end: number }
 interface PlayOptions { gain?: number; rate?: number; at?: THREE.Vector3; delay?: number; minDistanceGain?: number }
@@ -88,23 +97,42 @@ export class Sfx {
   private listener: THREE.Vector3 | null = null;
   private _muted = readMuted();
 
-  /** Raw file bytes, fetched at construction (no AudioContext needed). */
+  /** Raw file bytes, fetched after boot assets or on demand during decode, evicted once decoded. */
   private raw = new Map<string, Promise<ArrayBuffer | null>>();
   private buffers = new Map<SoundName, AudioBuffer[]>();
   private voices = new Map<SoundName, Voice[]>();
   private lastAt = new Map<SoundName, number>();
   private lastVariant = new Map<SoundName, number>();
   private loopsStarted = false;
+  private musicEl: HTMLAudioElement | null = null;
+  private musicNode: MediaElementAudioSourceNode | null = null;
+  private musicGain: GainNode | null = null;
+  private musicStreaming = false;
+  private suspended = false;
+  private disposed = false;
 
   constructor() {
-    for (const def of Object.values(BANK)) {
-      for (const f of def.files) {
-        if (this.raw.has(f)) continue;
-        this.raw.set(f, fetch(`${AUDIO_DIR}${f}.mp3`)
-          .then((r) => (r.ok ? r.arrayBuffer() : null))
-          .catch(() => null));
-      }
+    // Audio downloads are deferred past boot asset loading via preload() or unlock().
+  }
+
+  /** Begin fetching non-music SFX after critical boot assets finish loading. */
+  preload(): void {
+    if (this.disposed) return;
+    for (const name of DECODE_ORDER) {
+      if (name === 'music') continue;
+      if (this.buffers.has(name)) continue;
+      for (const f of BANK[name].files) this.fetchFile(f);
     }
+  }
+
+  private fetchFile(file: string): Promise<ArrayBuffer | null> {
+    const existing = this.raw.get(file);
+    if (existing) return existing;
+    const req = fetch(`${AUDIO_DIR}${file}.mp3`)
+      .then((r) => (r.ok ? r.arrayBuffer() : null))
+      .catch(() => null);
+    this.raw.set(file, req);
+    return req;
   }
 
   /** Sound is on by default; M toggles it and the choice is remembered. */
@@ -121,9 +149,18 @@ export class Sfx {
 
   toggleMute(): void { this.muted = !this._muted; }
 
-  /** Call from a user gesture: creates the AudioContext, decodes, starts loops. */
+  /** Call from a user gesture: creates the AudioContext, streams music, decodes SFX with bounded concurrency. */
   unlock(): void {
-    if (this.ctx) { void this.ctx.resume(); return; }
+    if (this.disposed) return;
+    this.suspended = false;
+    if (this.ctx) {
+      void this.ctx.resume().catch(() => {});
+      if (this.musicEl && this.musicEl.paused) {
+        const p = this.musicEl.play();
+        if (p && typeof p.catch === 'function') void p.catch(() => {});
+      }
+      return;
+    }
     let ctx: AudioContext;
     try { ctx = new AudioContext(); } catch { return; }
     this.ctx = ctx;
@@ -148,34 +185,138 @@ export class Sfx {
     this.noise = ctx.createBuffer(1, len, ctx.sampleRate);
     const d = this.noise.getChannelData(0);
     for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
-    void ctx.resume();
+    void ctx.resume().catch(() => {});
+    this.startMusicStream(ctx);
     void this.decodeAll();
+  }
+
+  /** Stream music.mp3 via HTMLAudioElement + MediaElementAudioSourceNode (~25.5 MB PCM saved). */
+  private startMusicStream(ctx: AudioContext): boolean {
+    if (typeof Audio === 'undefined' || typeof ctx.createMediaElementSource !== 'function') return false;
+    try {
+      const el = new Audio();
+      el.crossOrigin = 'anonymous';
+      el.loop = true;
+      el.preload = 'none';
+      el.src = `${AUDIO_DIR}music.mp3`;
+      const src = ctx.createMediaElementSource(el);
+      const gain = ctx.createGain();
+      const t = ctx.currentTime;
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.exponentialRampToValueAtTime(1, t + 4);
+      src.connect(gain).connect(this.musicBus);
+      this.musicEl = el;
+      this.musicNode = src;
+      this.musicGain = gain;
+      this.musicStreaming = true;
+      const playRes = el.play();
+      if (playRes && typeof playRes.catch === 'function') {
+        void playRes.catch(() => {
+          if (this.ctx === ctx && this.musicEl === el && !this.suspended && el.paused) {
+            this.teardownMusicElement();
+            void this.decodeMusicFallback(ctx);
+          }
+        });
+      }
+      return true;
+    } catch {
+      this.teardownMusicElement();
+      return false;
+    }
+  }
+
+  private teardownMusicElement(): void {
+    const el = this.musicEl;
+    const node = this.musicNode;
+    const gain = this.musicGain;
+    this.musicEl = null;
+    this.musicNode = null;
+    this.musicGain = null;
+    this.musicStreaming = false;
+    if (el) {
+      try { el.pause(); } catch { /* ignore */ }
+      try { el.removeAttribute?.('src'); el.load?.(); } catch { /* ignore */ }
+    }
+    if (node) { try { node.disconnect(); } catch { /* ignore */ } }
+    if (gain) { try { gain.disconnect(); } catch { /* ignore */ } }
+  }
+
+  private async decodeFile(ctx: AudioContext, file: string): Promise<AudioBuffer | null> {
+    try {
+      const bytes = await this.fetchFile(file);
+      this.raw.delete(file);
+      if (!bytes || this.ctx !== ctx) return null;
+      return await ctx.decodeAudioData(bytes);
+    } catch {
+      this.raw.delete(file);
+      return null;
+    }
+  }
+
+  private async decodeMusicFallback(ctx: AudioContext): Promise<void> {
+    if (this.ctx !== ctx || this.buffers.has('music')) return;
+    const buf = await this.decodeFile(ctx, 'music');
+    if (this.ctx !== ctx || !buf) return;
+    this.buffers.set('music', [buf]);
+    this.startLoops();
   }
 
   private async decodeAll(): Promise<void> {
     const ctx = this.ctx;
     if (!ctx) return;
-    const decode = async (file: string): Promise<AudioBuffer | null> => {
-      try {
-        const bytes = await this.raw.get(file);
-        if (!bytes) return null;
-        // decodeAudioData detaches the buffer; copy so a retry stays possible.
-        return await ctx.decodeAudioData(bytes.slice(0));
-      } catch {
-        return null;
+    const queue: { name: SoundName; file: string }[] = [];
+    for (const name of DECODE_ORDER) {
+      if (name === 'music' && this.musicStreaming) continue;
+      for (const file of BANK[name].files) queue.push({ name, file });
+    }
+    let cursor = 0;
+    const worker = async (): Promise<void> => {
+      while (cursor < queue.length) {
+        if (this.ctx !== ctx) return;
+        const item = queue[cursor++]!;
+        const buf = await this.decodeFile(ctx, item.file);
+        if (this.ctx !== ctx || !buf) continue;
+        let list = this.buffers.get(item.name);
+        if (!list) { list = []; this.buffers.set(item.name, list); }
+        list.push(buf);
+        if (item.name === 'music' || item.name === 'ambience') this.startLoops();
       }
     };
-    await Promise.all((Object.keys(BANK) as SoundName[]).map(async (name) => {
-      const decoded = await Promise.all(BANK[name].files.map(decode));
-      if (this.ctx !== ctx) return;
-      const ok = decoded.filter((b): b is AudioBuffer => b !== null);
-      if (ok.length) this.buffers.set(name, ok);
-      if (name === 'music' || name === 'ambience') this.startLoops();
-    }));
+    const workers = Math.min(MAX_DECODE_CONCURRENCY, queue.length);
+    await Promise.all(Array.from({ length: workers }, worker));
   }
 
-  /** Stop active voices and close the AudioContext on page teardown. */
+  /** Suspend AudioContext and pause streaming music when the page is hidden. */
+  suspend(): void {
+    this.suspended = true;
+    if (this.musicEl && !this.musicEl.paused) {
+      try { this.musicEl.pause(); } catch { /* ignore */ }
+    }
+    const ctx = this.ctx;
+    if (ctx && ctx.state !== 'closed') {
+      void ctx.suspend().catch(() => {});
+    }
+  }
+
+  /** Resume AudioContext and streaming music when the page returns to the foreground. */
+  resume(): void {
+    if (!this.suspended || this.disposed) return;
+    this.suspended = false;
+    const ctx = this.ctx;
+    if (ctx && ctx.state !== 'closed') {
+      void ctx.resume().catch(() => {});
+    }
+    if (this.musicEl && this.musicEl.paused && this.ctx) {
+      const p = this.musicEl.play();
+      if (p && typeof p.catch === 'function') void p.catch(() => {});
+    }
+  }
+
+  /** Stop active voices, tear down streaming audio, and close the AudioContext on page teardown. */
   dispose(): void {
+    this.disposed = true;
+    this.suspended = false;
+    this.teardownMusicElement();
     for (const list of this.voices.values()) {
       for (const v of list) {
         try { v.src.stop(); } catch { /* already stopped */ }
@@ -218,7 +359,7 @@ export class Sfx {
       this.voices.set(name, [{ src, gain: g, end: Infinity }]);
       return true;
     };
-    const m = start('music', this.musicBus, 4);
+    const m = this.musicStreaming || start('music', this.musicBus, 4);
     const a = start('ambience', this.ambienceBus, 2.5);
     this.loopsStarted = m && a;
   }

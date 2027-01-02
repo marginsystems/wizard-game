@@ -38,6 +38,7 @@ const _m = new THREE.Matrix4();
 const _p = new THREE.Vector3();
 const _q = new THREE.Quaternion();
 const _qWing = new THREE.Quaternion();
+const _qTmp = new THREE.Quaternion();
 const _e = new THREE.Euler();
 const _s = new THREE.Vector3();
 const _axisY = new THREE.Vector3(0, 1, 0);
@@ -242,11 +243,13 @@ export class ValleyLife {
       _q.setFromEuler(_e);
 
       _qWing.setFromAxisAngle(_axisY, flap);
-      _m.compose(_p, _q.clone().multiply(_qWing), _s);
+      _qTmp.multiplyQuaternions(_q, _qWing);
+      _m.compose(_p, _qTmp, _s);
       this.bfL.setMatrixAt(i, _m);
 
       _qWing.setFromAxisAngle(_axisY, -flap);
-      _m.compose(_p, _q.clone().multiply(_qWing), _s);
+      _qTmp.multiplyQuaternions(_q, _qWing);
+      _m.compose(_p, _qTmp, _s);
       this.bfR.setMatrixAt(i, _m);
     }
     this.bfL.instanceMatrix.needsUpdate = true;
@@ -271,7 +274,8 @@ export class ValleyLife {
       this.dfBody.setMatrixAt(i, _m);
       // High-frequency buzzing wing blur!
       _qWing.setFromAxisAngle(_axisZ, Math.sin(this.t * 48 + df.phase) * 0.32);
-      _m.compose(_p, _q.clone().multiply(_qWing), _s);
+      _qTmp.multiplyQuaternions(_q, _qWing);
+      _m.compose(_p, _qTmp, _s);
       this.dfWings.setMatrixAt(i, _m);
     }
     this.dfBody.instanceMatrix.needsUpdate = true;
@@ -298,11 +302,13 @@ export class ValleyLife {
       this.bdBody.setMatrixAt(i, _m);
 
       _qWing.setFromAxisAngle(_axisZ, flap);
-      _m.compose(_p, _q.clone().multiply(_qWing), _s);
+      _qTmp.multiplyQuaternions(_q, _qWing);
+      _m.compose(_p, _qTmp, _s);
       this.bdL.setMatrixAt(i, _m);
 
       _qWing.setFromAxisAngle(_axisZ, -flap);
-      _m.compose(_p, _q.clone().multiply(_qWing), _s);
+      _qTmp.multiplyQuaternions(_q, _qWing);
+      _m.compose(_p, _qTmp, _s);
       this.bdR.setMatrixAt(i, _m);
     }
     this.bdBody.instanceMatrix.needsUpdate = true;

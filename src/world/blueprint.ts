@@ -12,9 +12,10 @@ export interface Placer {
  * one building becomes one mesh that can be cut exactly.
  */
 export class KitCollector implements Placer {
+  private kit: Kit;
   parts: Part[] = [];
 
-  constructor(private kit: Kit) {}
+  constructor(kit: Kit) { this.kit = kit; }
 
   place(name: string, x: number, y: number, z: number, ry = 0, scale: THREE.Vector3 | number = 1): void {
     const s = typeof scale === 'number' ? new THREE.Vector3(scale, scale, scale) : scale;

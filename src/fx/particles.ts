@@ -61,11 +61,13 @@ export class ParticleSystem {
   private c1: Float32Array;
   private grav: Float32Array;
   private drag: Float32Array;
+  private max: number;
   private posAttr: THREE.BufferAttribute;
   private sizeAttr: THREE.BufferAttribute;
   private colAttr: THREE.BufferAttribute;
 
-  constructor(private max: number, kind: 'glow' | 'smoke') {
+  constructor(max: number, kind: 'glow' | 'smoke') {
+    this.max = max;
     this.pos = new Float32Array(max * 3);
     this.vel = new Float32Array(max * 3);
     this.life = new Float32Array(max);
@@ -120,6 +122,13 @@ export class ParticleSystem {
   }
 
   update(dt: number): void {
+    if (this.n === 0) {
+      if (this.points.visible) {
+        this.points.geometry.setDrawRange(0, 0);
+        this.points.visible = false;
+      }
+      return;
+    }
     const p = this.posAttr.array as Float32Array, s = this.sizeAttr.array as Float32Array, c = this.colAttr.array as Float32Array;
     let i = 0;
     while (i < this.n) {
@@ -146,9 +155,12 @@ export class ParticleSystem {
       i++;
     }
     this.points.geometry.setDrawRange(0, this.n);
-    this.posAttr.needsUpdate = this.sizeAttr.needsUpdate = this.colAttr.needsUpdate = true;
-    this.posAttr.clearUpdateRanges(); this.sizeAttr.clearUpdateRanges(); this.colAttr.clearUpdateRanges();
-    this.posAttr.addUpdateRange(0, this.n * 3); this.sizeAttr.addUpdateRange(0, this.n); this.colAttr.addUpdateRange(0, this.n * 4);
+    this.points.visible = this.n > 0;
+    if (this.n > 0) {
+      this.posAttr.clearUpdateRanges(); this.sizeAttr.clearUpdateRanges(); this.colAttr.clearUpdateRanges();
+      this.posAttr.addUpdateRange(0, this.n * 3); this.sizeAttr.addUpdateRange(0, this.n); this.colAttr.addUpdateRange(0, this.n * 4);
+      this.posAttr.needsUpdate = this.sizeAttr.needsUpdate = this.colAttr.needsUpdate = true;
+    }
   }
 
   private copy(from: number, to: number): void {

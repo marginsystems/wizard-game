@@ -189,11 +189,15 @@ export function bloomResolution(w: number, h: number, mobile: boolean): Size2D {
   };
 }
 
+export const AFTERIMAGE_IDLE_SHRINK_SECONDS = 3;
+
 export interface Post {
   composer: EffectComposer;
   impact: ShaderPass;
   bloom: UnrealBloomPass;
   afterimage: AfterimagePass;
+  setAfterimage(enabled: boolean, damp?: number, realDt?: number): void;
+  warmAfterimage(): void;
   resize(w: number, h: number): void;
   dispose(): void;
 }
@@ -223,6 +227,34 @@ export function createPost(
   composer.addPass(bloom);
   const afterimage = new AfterimagePass(0.14);
   afterimage.enabled = false;
+  let afterimageTargetW = Math.max(1, Math.round(size.x * dpr));
+  let afterimageTargetH = Math.max(1, Math.round(size.y * dpr));
+  let afterimageAllocated = false;
+  let afterimageIdleSec = 0;
+  const rawAfterimageSetSize = afterimage.setSize.bind(afterimage);
+  const rawAfterimageRender = afterimage.render.bind(afterimage);
+  // Keep AfterimagePass internal RTs at 1x1 while disabled (~99% of gameplay) to avoid
+  // holding two full-screen HalfFloat buffers when motion blur is inactive.
+  rawAfterimageSetSize(1, 1);
+  afterimage.setSize = (w: number, h: number): void => {
+    afterimageTargetW = Math.max(1, Math.round(w));
+    afterimageTargetH = Math.max(1, Math.round(h));
+    if (afterimage.enabled) {
+      rawAfterimageSetSize(afterimageTargetW, afterimageTargetH);
+      afterimageAllocated = true;
+    } else if (afterimageAllocated) {
+      rawAfterimageSetSize(1, 1);
+      afterimageAllocated = false;
+      afterimageIdleSec = 0;
+    }
+  };
+  afterimage.render = (r, writeBuffer, readBuffer, deltaTime, maskActive): void => {
+    if (!afterimageAllocated) {
+      rawAfterimageSetSize(afterimageTargetW, afterimageTargetH);
+      afterimageAllocated = true;
+    }
+    rawAfterimageRender(r, writeBuffer, readBuffer, deltaTime, maskActive);
+  };
   composer.addPass(afterimage);
   const impact = new ShaderPass(ImpactShader);
   impact.uniforms['uPixel']!.value.set(1 / size.x, 1 / size.y);
@@ -234,6 +266,46 @@ export function createPost(
     impact,
     bloom,
     afterimage,
+    setAfterimage(enabled, damp = 0.14, realDt = 0) {
+      if (enabled) {
+        afterimageIdleSec = 0;
+        if (!afterimageAllocated) {
+          rawAfterimageSetSize(afterimageTargetW, afterimageTargetH);
+          afterimageAllocated = true;
+        }
+        afterimage.enabled = true;
+        (afterimage.uniforms['damp'] as THREE.IUniform<number>).value = damp;
+        return;
+      }
+      afterimage.enabled = false;
+      if (afterimageAllocated) {
+        afterimageIdleSec += Math.max(0, realDt);
+        if (afterimageIdleSec >= AFTERIMAGE_IDLE_SHRINK_SECONDS) {
+          rawAfterimageSetSize(1, 1);
+          afterimageAllocated = false;
+          afterimageIdleSec = 0;
+        }
+      }
+    },
+    warmAfterimage() {
+      if (disposed) return;
+      const prevTarget = renderer.getRenderTarget();
+      const dummyRead = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
+      const dummyWrite = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
+      const wasEnabled = afterimage.enabled;
+      const wasRenderToScreen = afterimage.renderToScreen;
+      try {
+        if (!afterimageAllocated) rawAfterimageSetSize(1, 1);
+        afterimage.renderToScreen = false;
+        rawAfterimageRender(renderer, dummyWrite, dummyRead, 0, false);
+      } finally {
+        afterimage.renderToScreen = wasRenderToScreen;
+        afterimage.enabled = wasEnabled;
+        renderer.setRenderTarget(prevTarget);
+        dummyRead.dispose();
+        dummyWrite.dispose();
+      }
+    },
     resize(w, h) {
       composer.setPixelRatio(renderer.getPixelRatio());
       composer.setSize(w, h);

@@ -100,7 +100,7 @@ export class Effects {
   private bulletScale = 0.38;
   private slowMoTarget = 0;
   private slowMo = 0;
-  private motionBlur = 0.14;
+  private motionBlur = 0;
   private wetLensAmt = 0.22;
   private solarGlowTarget = 0;
   private solarGlow = 0;
@@ -120,9 +120,15 @@ export class Effects {
   fogBlend = 0;
   readonly shakeOffset = new THREE.Vector3();
   readonly shakeRot = new THREE.Euler();
+  private scene: THREE.Scene;
+  private post: Post;
+  private field: FieldUniforms;
   private scorchTexture: THREE.Texture;
 
-  constructor(private scene: THREE.Scene, private post: Post, private field: FieldUniforms) {
+  constructor(scene: THREE.Scene, post: Post, field: FieldUniforms) {
+    this.scene = scene;
+    this.post = post;
+    this.field = field;
     scene.add(this.glow.points, this.smoke.points);
     // Keep flash light pool lean (3 PointLights) so PBR fragment shaders stay fast at 60 FPS!
     for (let i = 0; i < 3; i++) {
@@ -368,10 +374,8 @@ export class Effects {
       this.slowMo * 0.38 + (this.bulletTimer > 0 ? 0.44 : 0) + this.zoom * 0.30 + this.warp * 0.52,
     );
     this.motionBlur += (wantBlur - this.motionBlur) * (1 - Math.exp(-realDt * 12));
-    this.post.afterimage.enabled = this.motionBlur > 0.08;
-    if (this.post.afterimage.enabled) {
-      (this.post.afterimage.uniforms['damp'] as THREE.IUniform<number>).value = Math.min(0.68, 0.14 + this.motionBlur);
-    }
+    const blurOn = this.motionBlur > 0.08;
+    this.post.setAfterimage(blurOn, blurOn ? Math.min(0.68, 0.14 + this.motionBlur) : 0, realDt);
 
     // Silky iOS-27 spring camera recoil (fluid elastic settle, gently clamped — never nauseating!)
     const ox = Math.max(-0.075, Math.min(0.075, this.sx.update(realDt)));

@@ -97,7 +97,7 @@ let spring: { easing: string; duration: number } | null = null;
 export function uiSpring(): { easing: string; duration: number } {
   if (!spring) {
     const soft = springEasing(170, 26);
-    const known = CSS.supports('transition-timing-function', soft.easing);
+    const known = typeof CSS !== 'undefined' && CSS.supports('transition-timing-function', soft.easing);
     spring = { easing: known ? soft.easing : 'cubic-bezier(0.2, 1, 0.3, 1)', duration: soft.ms };
   }
   return spring;
@@ -107,7 +107,7 @@ export function installUiSprings(): void {
   const s = document.documentElement.style;
   const snappy = springEasing(260, 20);
   const soft = springEasing(170, 26);
-  if (CSS.supports('transition-timing-function', snappy.easing)) {
+  if (typeof CSS !== 'undefined' && CSS.supports('transition-timing-function', snappy.easing)) {
     s.setProperty('--spring', snappy.easing);
     s.setProperty('--spring-soft', soft.easing);
     s.setProperty('--spring-dur', `${Math.max(snappy.ms, soft.ms)}ms`);

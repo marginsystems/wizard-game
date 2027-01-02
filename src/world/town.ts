@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { type Kit, KitInstancer, paintedCell, pieceBox } from './kit.ts';
 import { clearGrass, heightAt, type Terrain } from './terrain.ts';
 import type { Physics } from '../physics.ts';
@@ -465,26 +466,46 @@ function buildWindmill(
   const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.55, 12), woodMat);
   hub.rotation.x = Math.PI / 2;
   hub.castShadow = true;
+  hub.updateMatrix();
+  hub.matrixAutoUpdate = false;
   rotor.add(hub);
+
+  const sparGeo = new THREE.BoxGeometry(0.22, 6.6, 0.22);
+  sparGeo.translate(0, 3.3, 0);
+  const slatGeos: THREE.BufferGeometry[] = [];
+  for (let r = 0; r < 5; r++) {
+    const slatGeo = new THREE.BoxGeometry(1.48, 0.11, 0.1);
+    slatGeo.translate(0.76, 1.7 + r * 1.1, 0.02);
+    slatGeos.push(slatGeo);
+  }
+  const slatsGeo = mergeGeometries(slatGeos);
+  for (const g of slatGeos) g.dispose();
+  const sailGeo = new THREE.BoxGeometry(1.38, 5.1, 0.05);
 
   for (let i = 0; i < 4; i++) {
     const arm = new THREE.Group();
     arm.rotation.z = (i * Math.PI) / 2 + 0.35;
-    const spar = new THREE.Mesh(new THREE.BoxGeometry(0.22, 6.6, 0.22), woodMat);
-    spar.position.y = 3.3;
+    const spar = new THREE.Mesh(sparGeo, woodMat);
     spar.castShadow = true;
+    spar.updateMatrix();
+    spar.matrixAutoUpdate = false;
     arm.add(spar);
-    const sail = new THREE.Mesh(new THREE.BoxGeometry(1.38, 5.1, 0.05), canvasMat);
+    const sail = new THREE.Mesh(sailGeo, canvasMat);
     sail.position.set(0.76, 3.9, 0.04);
     sail.rotation.y = 0.14;
     sail.castShadow = true;
     sail.receiveShadow = true;
+    sail.updateMatrix();
+    sail.matrixAutoUpdate = false;
     arm.add(sail);
-    for (let r = 0; r < 5; r++) {
-      const slat = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.11, 0.1), woodMat);
-      slat.position.set(0.76, 1.7 + r * 1.1, 0.02);
-      arm.add(slat);
-    }
+    // Merge the 5 non-shadow-casting slats into 1 mesh, preserving original shadow casters.
+    const slats = new THREE.Mesh(slatsGeo, woodMat);
+    slats.castShadow = false;
+    slats.updateMatrix();
+    slats.matrixAutoUpdate = false;
+    arm.add(slats);
+    arm.updateMatrix();
+    arm.matrixAutoUpdate = false;
     rotor.add(arm);
   }
   extras.add(rotor);
@@ -700,6 +721,8 @@ export function buildTown(kit: Kit, terrain: Terrain, physics: Physics): Town {
   const flagMesh = new THREE.Mesh(flagGeo, flagMat);
   flagMesh.position.set(-20, towerInfo.y + 13 + 3.95, -24);
   flagMesh.castShadow = true;
+  flagMesh.updateMatrix();
+  flagMesh.matrixAutoUpdate = false;
   extras.add(flagMesh);
 
   // Warm cozy village lantern glows (emissive additive halos that fade up in Sunset/Twilight with ZERO PointLight shader cost!).
@@ -718,11 +741,15 @@ export function buildTown(kit: Kit, terrain: Terrain, physics: Physics): Town {
     [25, 2.4, -4],     // Ancient ruins centerpiece glow
   ];
   const haloGeo = new THREE.SphereGeometry(0.32, 10, 8);
+  const halos: THREE.Mesh[] = [];
   for (const [lx, ly, lz] of lanternSpots) {
     const wy = heightAt(lx, lz) + ly;
     const halo = new THREE.Mesh(haloGeo, glowMat);
     halo.position.set(lx, wy, lz);
+    halo.updateMatrix();
+    halo.matrixAutoUpdate = false;
     extras.add(halo);
+    halos.push(halo);
   }
 
   // Iconic Small Magic-inspired landmarks: Ancient Stone Ruins Colonnade, Windmill, Monolith & Stone Bridge.
@@ -777,10 +804,17 @@ export function buildTown(kit: Kit, terrain: Terrain, physics: Physics): Town {
     // Smoothly warm up village lanterns & cozy window pools at Sunset / Twilight!
     curNight += (nightFactor - curNight) * 0.06;
     const flicker = 0.94 + Math.sin(t * 7.3) * 0.04 + Math.sin(t * 13.1) * 0.02;
-    glowMat.opacity = Math.max(0, Math.min(0.92, curNight * 0.85 * flicker));
+    const opacity = Math.max(0, Math.min(0.92, curNight * 0.85 * flicker));
+    glowMat.opacity = opacity;
+    const showHalos = opacity > 0.002;
+    for (const halo of halos) halo.visible = showHalos;
   };
 
   group.add(inst.build());
+  extras.updateMatrix();
+  extras.matrixAutoUpdate = false;
   group.add(extras);
+  group.updateMatrix();
+  group.matrixAutoUpdate = false;
   return { group, footprints, blocked, buildings, chimneys, windmillRotor, windmillTowerName: 'windmill', updateAmbience };
 }

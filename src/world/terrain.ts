@@ -221,8 +221,6 @@ function groundColours(x: number, z: number, slope: number, near: THREE.Color, f
 
 export interface Terrain {
   mesh: THREE.Mesh;
-  vertices: Float32Array;
-  indices: Uint32Array;
   /** R = height, G = grass density, res x res, row-major from -HALF. */
   field: Float32Array;
   /** The field as an RG half-float texture for the grass shader (always linearly filterable). */
@@ -236,8 +234,9 @@ export function syncTexture(field: Float32Array, tex: THREE.DataTexture, from = 
   tex.needsUpdate = true;
 }
 
-/** Ground material: blends the near and far colour by camera distance. */
-function groundMaterial(): THREE.MeshStandardMaterial {
+let preloadedTrail: { map: THREE.Texture; normalMap: THREE.Texture } | null = null;
+
+function loadTrailTextures(): { map: THREE.Texture; normalMap: THREE.Texture } {
   const loader = new THREE.TextureLoader();
   const map = loader.load('assets/tex/trail_color.webp');
   const normalMap = loader.load('assets/tex/trail_normal.webp');
@@ -247,6 +246,18 @@ function groundMaterial(): THREE.MeshStandardMaterial {
     tex.repeat.setScalar(TERRAIN_SIZE / 3.6);
     tex.anisotropy = 4;
   }
+  return { map, normalMap };
+}
+
+/** Start loading the terrain trail maps early so they download in parallel with physics WASM init. */
+export function preloadTerrainTextures(): void {
+  if (!preloadedTrail) preloadedTrail = loadTrailTextures();
+}
+
+/** Ground material: blends the near and far colour by camera distance. */
+function groundMaterial(): THREE.MeshStandardMaterial {
+  const { map, normalMap } = preloadedTrail ?? loadTrailTextures();
+  preloadedTrail = null;
   const mat = new THREE.MeshStandardMaterial({
     map, normalMap, normalScale: new THREE.Vector2(0.95, 0.95), vertexColors: true, roughness: 0.86, metalness: 0.04,
   });
@@ -289,6 +300,8 @@ export function buildTerrain(): Terrain {
   const mesh = new THREE.Mesh(geo, groundMaterial());
   mesh.receiveShadow = true;
   mesh.name = 'terrain';
+  mesh.updateMatrix();
+  mesh.matrixAutoUpdate = false;
 
   const res = TERRAIN_SEGMENTS + 1;
   const data = new Float32Array(res * res * 2);
@@ -304,12 +317,10 @@ export function buildTerrain(): Terrain {
   heightTexture.magFilter = THREE.LinearFilter;
   heightTexture.minFilter = THREE.LinearFilter;
   heightTexture.wrapS = heightTexture.wrapT = THREE.ClampToEdgeWrapping;
-  syncTexture(data, heightTexture);
+  // Populated by commitGrass() right after town/nature layout clears grass exclusion zones.
 
   return {
     mesh,
-    vertices: new Float32Array(pos.array as ArrayLike<number>),
-    indices: new Uint32Array((geo.getIndex() as THREE.BufferAttribute).array as ArrayLike<number>),
     field: data,
     heightTexture,
   };

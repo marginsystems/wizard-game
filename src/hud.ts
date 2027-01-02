@@ -20,28 +20,50 @@ const SIGNS: Record<SpellKind, string> = { cleave: '👌', fireball: '☝️', p
 const ORDER: SpellKind[] = ['cleave', 'fireball', 'push', 'meteor', 'zenith', 'bolt', 'blackhole'];
 const RING_CIRCUMFERENCE = 2 * Math.PI * 19;
 
+interface SpellSlot {
+  el: HTMLElement;
+  icon: Element | null;
+  cool: HTMLElement;
+  until: number;
+  total: number;
+  cooling: boolean;
+  lastClip: string;
+  castAnim: Animation | null;
+  iconAnim: Animation | null;
+}
+
 export class Hud {
-  private slots = new Map<SpellKind, { el: HTMLElement; cool: HTMLElement; until: number; total: number }>();
+  private slots = new Map<SpellKind, SpellSlot>();
   private castName = document.getElementById('cast-name')!;
   private comboEl = document.getElementById('combo')!;
   private comboNum = this.comboEl.querySelector<HTMLElement>('.num')!;
   private comboBest = this.comboEl.querySelector<HTMLElement>('.best')!;
   /** Breaks land many times a frame in a big blast; the counter pops once per frame for all of them. */
   private comboPop = false;
+  private comboOn = false;
+  private comboAnim: Animation | null = null;
   private crosshair = document.getElementById('crosshair')!;
   private bossBar = document.getElementById('boss-bar')!;
   private bossPips = Array.from({ length: REMIX.guardian.health }, () => document.createElement('i'));
+  private bossOn = false;
+  private bossHitAnim: Animation | null = null;
   private planetPill = document.getElementById('planet-pill')!;
   private planetName = new Words(this.planetPill.querySelector('b')!);
   private planetPull = new Words(this.planetPill.querySelector(':scope > span')!);
   private planetLeft = new Words(this.planetPill.querySelector('em')!);
-  private popTimer = 0;
+  private planetAnim: Animation | null = null;
   private hinted: SpellKind | null = null;
+  private primedSpell: SpellKind | null = null;
   private lastBossHp = -1;
   private chargeRing = document.getElementById('charge-ring')!;
   private chargeFill = this.chargeRing.querySelector<SVGCircleElement>('.fill')!;
+  private ringOn = false;
+  private ringCol = '';
+  private ringOffset = `${RING_CIRCUMFERENCE}`;
   private gestureCue = document.getElementById('gesture-cue')!;
   private cueWords = new Words(this.gestureCue);
+  private cueOn = false;
+  private cueCol = '';
   private said: HTMLElement | null = null;
   private saidTimer = 0;
   /** Until then (ms) the line in the middle is not for the name of a spell. */
@@ -49,10 +71,17 @@ export class Hud {
   private cutSvg = document.getElementById('cut-draw')!;
   private cutPaths = [...this.cutSvg.querySelectorAll('path')];
   private cutDots = [...this.cutSvg.querySelectorAll('circle')];
+  private cutOn = false;
+  private lastCutKey = '';
   private stickEl = document.getElementById('stick')!;
   private knob = this.stickEl.querySelector<HTMLElement>('.knob')!;
+  private chain: ShatterChain;
+  private stickOn = false;
+  private stickKx = '0.0px';
+  private stickKy = '0.0px';
 
-  constructor(private chain: ShatterChain) {
+  constructor(chain: ShatterChain) {
+    this.chain = chain;
     this.setBest();
     const { name, pull, colour } = REMIX.worlds.meadow;
     this.planetPill.style.setProperty('--world', colour);
@@ -69,7 +98,17 @@ export class Hud {
       el.style.color = SPELL_INFO[k].colour;
       el.innerHTML = `${ICONS[k]}<span class="key">${i + 1}</span><span class="name">${SPELL_INFO[k].name}</span><i class="cool"></i>`;
       bar.appendChild(el);
-      this.slots.set(k, { el, cool: el.querySelector('.cool')!, until: 0, total: 1 });
+      this.slots.set(k, {
+        el,
+        icon: el.querySelector('svg'),
+        cool: el.querySelector('.cool')!,
+        until: 0,
+        total: 1,
+        cooling: false,
+        lastClip: 'inset(100.0% 0 0 0)',
+        castAnim: null,
+        iconAnim: null,
+      });
     });
     // Phones have no space bar: the last button jumps. It only shows with the touch controls.
     const jump = document.createElement('div');
@@ -89,10 +128,28 @@ export class Hud {
     const s = this.slots.get(k)!;
     s.total = SPELL_INFO[k].cooldown;
     s.until = now + s.total;
-    s.el.classList.remove('cast');
-    void s.el.offsetWidth;
-    s.el.classList.add('cast');
-    setTimeout(() => s.el.classList.remove('cast'), 280);
+    s.cooling = true;
+    const easing = uiSpring().easing;
+    s.castAnim?.cancel();
+    s.castAnim = s.el.animate?.(
+      [
+        { transform: 'scale(1)' },
+        { transform: 'scale(1.18)', boxShadow: '0 0 32px 0 currentColor', offset: 0.35 },
+        { transform: 'scale(1)' },
+      ],
+      { duration: 280, easing },
+    ) ?? null;
+    if (s.icon) {
+      s.iconAnim?.cancel();
+      s.iconAnim = s.icon.animate?.(
+        [
+          { transform: 'scale(1) rotate(0deg)' },
+          { transform: 'scale(1.22) rotate(-8deg)', offset: 0.35 },
+          { transform: 'scale(1) rotate(0deg)' },
+        ],
+        { duration: 280, easing },
+      ) ?? null;
+    }
     if (performance.now() >= this.keepUntil) this.say(SPELL_INFO[k].name, SPELL_INFO[k].colour, 720);
     this.crosshair.classList.add('pulse');
     setTimeout(() => this.crosshair.classList.remove('pulse'), 140);
@@ -100,40 +157,86 @@ export class Hud {
 
   /** Highlight whichever spell medallion the tracked hand pose is priming, plus charge ring around reticle. */
   setPoseFeedback(readySpell: SpellKind | null, charge: number, cueText: string | null): void {
-    for (const [k, s] of this.slots) {
-      s.el.classList.toggle('primed', k === readySpell);
+    if (readySpell !== this.primedSpell) {
+      if (this.primedSpell) this.slots.get(this.primedSpell)?.el.classList.remove('primed');
+      if (readySpell) this.slots.get(readySpell)?.el.classList.add('primed');
+      this.primedSpell = readySpell;
     }
     const showRing = charge > 0.02;
-    this.chargeRing.classList.toggle('on', showRing);
+    if (showRing !== this.ringOn) {
+      this.ringOn = showRing;
+      this.chargeRing.classList.toggle('on', showRing);
+    }
     if (showRing) {
       const col = readySpell ? SPELL_INFO[readySpell].colour : '#ffe066';
-      this.chargeRing.style.color = col;
-      this.chargeFill.style.strokeDashoffset = `${RING_CIRCUMFERENCE * (1 - Math.min(1, charge))}`;
+      if (col !== this.ringCol) {
+        this.ringCol = col;
+        this.chargeRing.style.color = col;
+      }
+      const offset = (RING_CIRCUMFERENCE * (1 - Math.min(1, charge))).toFixed(2);
+      if (offset !== this.ringOffset) {
+        this.ringOffset = offset;
+        this.chargeFill.style.strokeDashoffset = offset;
+      }
     }
     if (cueText) {
       this.cueWords.follow(cueText);
-      this.gestureCue.style.color = readySpell ? SPELL_INFO[readySpell].colour : '#f4efff';
-      this.gestureCue.classList.add('on');
-    } else {
+      const col = readySpell ? SPELL_INFO[readySpell].colour : '#f4efff';
+      if (col !== this.cueCol) {
+        this.cueCol = col;
+        this.gestureCue.style.color = col;
+      }
+      if (!this.cueOn) {
+        this.cueOn = true;
+        this.gestureCue.classList.add('on');
+      }
+    } else if (this.cueOn) {
+      this.cueOn = false;
       this.gestureCue.classList.remove('on');
     }
   }
 
   /** The cut being drawn with a pinch or mouse drag, in screen pixels (null hides it with a fade). */
   drawCut(a: { x: number; y: number } | null, b?: { x: number; y: number }): void {
-    if (!a || !b) { this.cutSvg.classList.remove('on'); return; }
-    const d = `M${a.x.toFixed(1)} ${a.y.toFixed(1)} L${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
-    for (const p of this.cutPaths) p.setAttribute('d', d);
-    this.cutDots[0]!.setAttribute('cx', a.x.toFixed(1)); this.cutDots[0]!.setAttribute('cy', a.y.toFixed(1));
-    this.cutDots[1]!.setAttribute('cx', b.x.toFixed(1)); this.cutDots[1]!.setAttribute('cy', b.y.toFixed(1));
-    this.cutSvg.classList.add('on');
+    if (!a || !b) {
+      if (this.cutOn) {
+        this.cutOn = false;
+        this.lastCutKey = '';
+        this.cutSvg.classList.remove('on');
+      }
+      return;
+    }
+    const ax = a.x.toFixed(1), ay = a.y.toFixed(1), bx = b.x.toFixed(1), by = b.y.toFixed(1);
+    const d = `M${ax} ${ay} L${bx} ${by}`;
+    if (d !== this.lastCutKey) {
+      this.lastCutKey = d;
+      for (const p of this.cutPaths) p.setAttribute('d', d);
+      this.cutDots[0]!.setAttribute('cx', ax); this.cutDots[0]!.setAttribute('cy', ay);
+      this.cutDots[1]!.setAttribute('cx', bx); this.cutDots[1]!.setAttribute('cy', by);
+    }
+    if (!this.cutOn) {
+      this.cutOn = true;
+      this.cutSvg.classList.add('on');
+    }
   }
 
   /** The movement joystick: shown while the other hand pinches; x, y in -1..1. */
   stick(on: boolean, x = 0, y = 0): void {
-    this.stickEl.classList.toggle('on', on);
-    this.knob.style.setProperty('--kx', `${(x * 36).toFixed(1)}px`);
-    this.knob.style.setProperty('--ky', `${(y * 36).toFixed(1)}px`);
+    if (on !== this.stickOn) {
+      this.stickOn = on;
+      this.stickEl.classList.toggle('on', on);
+    }
+    if (!on) return;
+    const kx = `${(x * 36).toFixed(1)}px`;
+    const ky = `${(y * 36).toFixed(1)}px`;
+    if (kx !== this.stickKx) {
+      this.stickKx = kx;
+      this.knob.style.setProperty('--kx', kx);
+    }
+    if (ky !== this.stickKy) {
+      this.stickKy = ky;
+      this.knob.style.setProperty('--ky', ky);
+    }
   }
 
   /** Flash a short message where spell names appear. */
@@ -195,11 +298,15 @@ export class Hud {
   }
 
   private popPlanet(): void {
-    this.planetPill.classList.remove('pop');
-    void this.planetPill.offsetWidth;
-    this.planetPill.classList.add('pop');
-    clearTimeout(this.popTimer);
-    this.popTimer = window.setTimeout(() => this.planetPill.classList.remove('pop'), 420);
+    this.planetAnim?.cancel();
+    this.planetAnim = this.planetPill.animate?.(
+      [
+        { transform: 'scale(1)' },
+        { transform: 'scale(1.06)', offset: 0.35 },
+        { transform: 'scale(1)' },
+      ],
+      { duration: 420, easing: uiSpring().easing },
+    ) ?? null;
   }
 
   /** Update reactive crosshair tint/shape based on what the player is aiming at. */
@@ -209,13 +316,22 @@ export class Hud {
 
   /** Show and animate the Ancient Stone Guardian HP bar while awakened. */
   setBoss(awake: boolean, hp: number): void {
-    this.bossBar.classList.toggle('on', awake && hp > 0);
+    const show = awake && hp > 0;
+    if (show !== this.bossOn) {
+      this.bossOn = show;
+      this.bossBar.classList.toggle('on', show);
+    }
     if (hp !== this.lastBossHp) {
       if (this.lastBossHp > 0 && hp < this.lastBossHp && awake) {
-        this.bossBar.classList.remove('hit');
-        void this.bossBar.offsetWidth;
-        this.bossBar.classList.add('hit');
-        setTimeout(() => this.bossBar.classList.remove('hit'), 260);
+        this.bossHitAnim?.cancel();
+        this.bossHitAnim = this.bossBar.animate?.(
+          [
+            { transform: 'translateX(-50%) translateY(0) scale(1)' },
+            { transform: 'translateX(-50%) translateY(0) scale(1.06)', offset: 0.35 },
+            { transform: 'translateX(-50%) translateY(0) scale(1)' },
+          ],
+          { duration: 260, easing: uiSpring().easing },
+        ) ?? null;
       }
       this.lastBossHp = hp;
       this.bossPips.forEach((pip, i) => pip.classList.toggle('full', i < hp));
@@ -238,19 +354,37 @@ export class Hud {
       this.comboPop = false;
       this.comboNum.textContent = `${this.chain.count}`;
       this.comboEl.classList.toggle('record', this.chain.isBest);
-      this.comboEl.classList.add('on');
-      this.comboEl.classList.remove('pop');
-      void this.comboEl.offsetWidth;
-      this.comboEl.classList.add('pop');
+      if (!this.comboOn) {
+        this.comboOn = true;
+        this.comboEl.classList.add('on');
+      }
+      this.comboAnim?.cancel();
+      this.comboAnim = this.comboEl.animate?.(
+        [
+          { transform: 'translateY(0) scale(1)' },
+          { transform: 'translateY(0) scale(1.1)', offset: 0.35 },
+          { transform: 'translateY(0) scale(1)' },
+        ],
+        { duration: 280, easing: uiSpring().easing },
+      ) ?? null;
     }
     for (const s of this.slots.values()) {
+      if (!s.cooling) continue;
       const k = Math.max(0, (s.until - now) / s.total);
       // Drain the shade down the medallion; scaling the circle itself squashed it into an oval.
-      s.cool.style.clipPath = `inset(${((1 - k) * 100).toFixed(1)}% 0 0 0)`;
+      const next = `inset(${((1 - k) * 100).toFixed(1)}% 0 0 0)`;
+      if (next !== s.lastClip) {
+        s.lastClip = next;
+        s.cool.style.clipPath = next;
+      }
+      if (k <= 0) s.cooling = false;
     }
     const record = this.chain.isBest;
     if (this.chain.update(now) >= CHAIN_MIN) {
-      this.comboEl.classList.remove('on', 'pop');
+      this.comboOn = false;
+      this.comboAnim?.cancel();
+      this.comboAnim = null;
+      this.comboEl.classList.remove('on');
       // The readout is fading out: change the best line only once it is gone.
       if (record) setTimeout(() => { this.setBest(); this.comboEl.classList.remove('record'); }, 600);
     }

@@ -173,19 +173,39 @@ export class AutoInstancer {
   sync(): void {
     for (const b of this.batches) {
       const array = b.mesh.instanceMatrix.array as Float32Array;
+      const prevCount = b.mesh.count;
       let n = 0;
-      for (let i = b.members.length - 1; i >= 0; i--) {
+      let dirty = false;
+      for (let i = 0; i < b.members.length; ) {
         const m = b.members[i]!;
-        if (m.material !== b.material || m.geometry !== b.geometries[i] || (this.active && m.layers.mask !== HIDDEN_MASK) || m.matrixWorld.determinant() < 0) this.release(b, i);
-      }
-      for (const m of b.members) {
-        if (!shownInScene(m)) continue;
-        m.matrixWorld.toArray(array, n * 16);
+        if (m.material !== b.material || m.geometry !== b.geometries[i] || (this.active && m.layers.mask !== HIDDEN_MASK)) {
+          this.release(b, i);
+          continue;
+        }
+        if (!shownInScene(m)) {
+          i++;
+          continue;
+        }
+        if (m.matrixWorld.determinant() < 0) {
+          this.release(b, i);
+          continue;
+        }
+        const e = m.matrixWorld.elements;
+        const off = n * 16;
+        for (let k = 0; k < 16; k++) {
+          const v = Math.fround(e[k]!);
+          if (array[off + k] !== v) {
+            array[off + k] = v;
+            dirty = true;
+          }
+        }
         n++;
+        i++;
       }
+      if (n !== prevCount) dirty = true;
       b.mesh.count = n;
       b.mesh.visible = n > 0;
-      b.mesh.instanceMatrix.needsUpdate = true;
+      if (n > 0 && dirty) b.mesh.instanceMatrix.needsUpdate = true;
     }
   }
 }

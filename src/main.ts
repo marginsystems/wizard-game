@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { Physics, RAPIER } from './physics.ts';
-import { buildTerrain, commitGrass, heightAt, STREAM_HALF_WIDTH, streamInfo, type Terrain } from './world/terrain.ts';
+import { buildTerrain, commitGrass, heightAt, preloadTerrainTextures, STREAM_HALF_WIDTH, streamInfo, type Terrain } from './world/terrain.ts';
 import { Ground } from './world/ground.ts';
 import { setupSky, type Lighting, type PlanetId, type SkyMood } from './world/sky.ts';
 import { loadKits, loadTrimAtlas, type Kit } from './world/kit.ts';
@@ -59,6 +59,12 @@ declare global {
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 
+const KEYED_SPELLS: readonly (readonly [string, SpellKind])[] = [
+  ['Digit1', 'cleave'], ['Digit2', 'fireball'], ['Digit3', 'push'],
+  ['Digit4', 'meteor'], ['Digit6', 'bolt'], ['Digit7', 'blackhole'],
+  ['KeyE', 'push'], ['KeyQ', 'meteor'], ['KeyG', 'bolt'], ['KeyB', 'blackhole'],
+];
+
 const loadingWords = new Words(document.querySelector('#loading .load-msg')!);
 
 async function main(): Promise<void> {
@@ -78,7 +84,7 @@ async function main(): Promise<void> {
   };
 
   const canvas = $<HTMLCanvasElement>('game');
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, depth: false, stencil: false, powerPreference: 'high-performance' });
   const MAX_DPR = Math.min(devicePixelRatio, 1.25);
   renderer.setPixelRatio(MAX_DPR);
   renderer.setSize(innerWidth, innerHeight);
@@ -148,6 +154,10 @@ async function main(): Promise<void> {
     onFrame: (raw, tMs) => runFrame(raw, tMs),
     onPause: () => {
       touchRef?.reset();
+      sfxRef?.suspend();
+    },
+    onResume: () => {
+      sfxRef?.resume();
     },
     onContextRestored: () => {
       safeCall(() => lightingRef?.rebuildEnvironment());
@@ -203,6 +213,7 @@ async function main(): Promise<void> {
     gothic: 'assets/props/gothic.glb',
   }, loadTrimAtlas(renderer), (d, t) => { loaded.kits = d / t; showLoaded(); });
   const natureReady = loadNature(NATURE_MODELS, (d, t) => { loaded.nature = d / t; showLoaded(); });
+  preloadTerrainTextures();
   // A failure is reported where each one is awaited; without this the browser also logs it as unhandled.
   for (const p of [kitsReady, natureReady, characterReady]) p.catch(() => {});
 
@@ -424,6 +435,8 @@ async function main(): Promise<void> {
       if (lifecycle.disposed) return;
       await step(0.94);
       if (lifecycle.disposed) return;
+      // Warm AfterimagePass shaders on a 1x1 RT while keeping full-screen RTs unallocated.
+      post.warmAfterimage();
       // Draw both the batches and the originals with shadows before hiding the originals. A part
       // that leaves its batch later still has its own shader programs ready.
       instancer.warm(() => {
@@ -436,6 +449,7 @@ async function main(): Promise<void> {
   instancer.activate();
   renderer.shadowMap.needsUpdate = true; // discard shadows cast by warm-up objects
   downloadsDone();
+  sfx.preload();
   progress(1, 'Ready to cast');
   const loading = $('loading');
   setTimeout(() => { loading.style.opacity = '0'; }, 220);
@@ -868,12 +882,7 @@ async function main(): Promise<void> {
         camWrap.classList.toggle('off', !showCam || !handMode);
         hud.banner(`camera ${({ s: 'small', m: 'medium', l: 'large', off: 'hidden' } as const)[camSize]}`);
       }
-      const keyed: [string, SpellKind][] = [
-        ['Digit1', 'cleave'], ['Digit2', 'fireball'], ['Digit3', 'push'],
-        ['Digit4', 'meteor'], ['Digit6', 'bolt'], ['Digit7', 'blackhole'],
-        ['KeyE', 'push'], ['KeyQ', 'meteor'], ['KeyG', 'bolt'], ['KeyB', 'blackhole'],
-      ];
-      for (const [code, k] of keyed) if (input.wasPressed(code)) cast(k, { x: Math.random() < 0.5 ? 1 : -1, y: (Math.random() - 0.5) * 0.8 }, 0.55);
+      for (const [code, k] of KEYED_SPELLS) if (input.wasPressed(code)) cast(k, { x: Math.random() < 0.5 ? 1 : -1, y: (Math.random() - 0.5) * 0.8 }, 0.55);
 
       // Hold 5 / F / Minus to levitate & charge Zenith, release to hurl (or quick-tap for auto buildup).
       const zenithKeyDown = input.keys.has('Digit5') || input.keys.has('KeyF') || input.keys.has('Minus');

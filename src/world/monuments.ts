@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { heightAt } from './terrain.ts';
 import type { PlanetId } from './sky.ts';
+import { cloneSharedTexture } from '../downloads.ts';
 
 const WATERFALL_VERT = /* glsl */ `
   varying vec2 vUv;
@@ -156,12 +157,14 @@ function makeStoneGrainTexture(): THREE.CanvasTexture {
 export function buildMonuments(): Monuments {
   const group = new THREE.Group();
   group.name = 'monuments';
+  const freezeStatic = <T extends THREE.Mesh>(m: T): T => {
+    m.updateMatrix();
+    m.matrixAutoUpdate = false;
+    return m;
+  };
 
   const grain = makeStoneGrainTexture();
-  const rockTex = new THREE.TextureLoader().load('assets/nature/Rocks_Diffuse.webp');
-  rockTex.wrapS = rockTex.wrapT = THREE.RepeatWrapping;
-  rockTex.repeat.set(3, 3);
-  rockTex.colorSpace = THREE.SRGBColorSpace;
+  const rockTex = cloneSharedTexture('Rocks_Diffuse', 'assets/nature/Rocks_Diffuse.webp', 3, 3);
 
   const rockMat = new THREE.MeshStandardMaterial({ color: 0x727a88, map: rockTex, bumpMap: grain, bumpScale: 0.45, roughness: 0.90 });
   const ivoryMat = new THREE.MeshStandardMaterial({ color: 0xe2dacb, map: grain, bumpMap: grain, bumpScale: 0.22, roughness: 0.72 });
@@ -224,13 +227,13 @@ export function buildMonuments(): Monuments {
       sub.translate(Math.cos(a) * rx * 0.52, -depth * 0.32, Math.sin(a) * rx * 0.52);
       rockGeos.push(sub);
     }
-    isl.add(new THREE.Mesh(mergeGeometries(rockGeos), rockMat));
+    isl.add(freezeStatic(new THREE.Mesh(mergeGeometries(rockGeos), rockMat)));
     for (const g of rockGeos) g.dispose();
 
     // Rounded bevelled emerald grass terrace
     const cap = new THREE.Mesh(new THREE.CylinderGeometry(rx * 1.04, rx * 0.94, 2.5, 24), capGrassMat);
     cap.position.y = 0.85;
-    isl.add(cap);
+    isl.add(freezeStatic(cap));
 
     // Crystal anchor veins embedded in cliff underside
     const crysGeos: THREE.BufferGeometry[] = [];
@@ -241,7 +244,7 @@ export function buildMonuments(): Monuments {
       cg.translate(Math.cos(a) * rx * 0.45, -depth * (0.45 + (i % 2) * 0.22), Math.sin(a) * rx * 0.45);
       crysGeos.push(cg);
     }
-    isl.add(new THREE.Mesh(mergeGeometries(crysGeos), crystalMat));
+    isl.add(freezeStatic(new THREE.Mesh(mergeGeometries(crysGeos), crystalMat)));
     for (const g of crysGeos) g.dispose();
 
     if (withCitadel) {
@@ -325,10 +328,10 @@ export function buildMonuments(): Monuments {
       isl.add(beacon);
 
       isl.add(
-        new THREE.Mesh(mergeGeometries(ivoryGeos), ivoryMat),
-        new THREE.Mesh(mergeGeometries(roofGeos), roofMat),
-        new THREE.Mesh(mergeGeometries(goldGeos), goldMat),
-        new THREE.Mesh(mergeGeometries(winGeos), windowLitMat),
+        freezeStatic(new THREE.Mesh(mergeGeometries(ivoryGeos), ivoryMat)),
+        freezeStatic(new THREE.Mesh(mergeGeometries(roofGeos), roofMat)),
+        freezeStatic(new THREE.Mesh(mergeGeometries(goldGeos), goldMat)),
+        freezeStatic(new THREE.Mesh(mergeGeometries(winGeos), windowLitMat)),
       );
       for (const g of [...ivoryGeos, ...roofGeos, ...goldGeos, ...winGeos]) g.dispose();
     } else {
@@ -341,16 +344,16 @@ export function buildMonuments(): Monuments {
       const tip = new THREE.Mesh(new THREE.OctahedronGeometry(1.6, 1), crystalMat);
       tip.scale.set(0.68, 1.55, 0.68);
       tip.position.y = 16.8;
-      isl.add(ob, ring, tip);
+      isl.add(freezeStatic(ob), freezeStatic(ring), freezeStatic(tip));
     }
 
     if (withWaterfall) {
       const wf = new THREE.Mesh(new THREE.PlaneGeometry(5.2, 52, 1, 1), waterfallMat);
       wf.position.set(rx * 0.24, -24.5, rx * 0.88);
-      isl.add(wf);
+      isl.add(freezeStatic(wf));
       const wf2 = new THREE.Mesh(new THREE.PlaneGeometry(2.8, 42, 1, 1), waterfallMat);
       wf2.position.set(-rx * 0.34, -19.5, rx * 0.82);
-      isl.add(wf2);
+      isl.add(freezeStatic(wf2));
     }
 
     return isl;
@@ -396,7 +399,7 @@ export function buildMonuments(): Monuments {
     cap.translate(sx * 23, -2.5, 0);
     pylonGeos.push(cap);
   }
-  astrolabe.add(new THREE.Mesh(mergeGeometries(pylonGeos), aqueductMat));
+  astrolabe.add(freezeStatic(new THREE.Mesh(mergeGeometries(pylonGeos), aqueductMat)));
   for (const g of pylonGeos) g.dispose();
   astrolabe.add(ringOuter, ringMid, ringInner, astroCore);
   group.add(astrolabe);
@@ -446,7 +449,7 @@ export function buildMonuments(): Monuments {
   }
   const aqMesh = new THREE.Mesh(mergeGeometries(aqGeos), aqueductMat);
   aqMesh.receiveShadow = true;
-  group.add(aqMesh);
+  group.add(freezeStatic(aqMesh));
   for (const g of aqGeos) g.dispose();
 
   // Glowing arcane bridge spanning the shattered center gap
@@ -457,7 +460,7 @@ export function buildMonuments(): Monuments {
     crystalMat,
   );
   energyBridge.position.set(gapX, gapY, aqZ);
-  group.add(energyBridge);
+  group.add(freezeStatic(energyBridge));
 
   // =========================================================================
   // 4. VILLAGE FESTIVAL BUNTING + CARVED PATH WAYSTONES
@@ -496,12 +499,12 @@ export function buildMonuments(): Monuments {
     }
   }
   const ropeMat = new THREE.MeshStandardMaterial({ color: 0x3b2c20, roughness: 0.9 });
-  group.add(new THREE.Mesh(mergeGeometries(ropeGeos), ropeMat));
+  group.add(freezeStatic(new THREE.Mesh(mergeGeometries(ropeGeos), ropeMat)));
   for (const g of ropeGeos) g.dispose();
   flagBuckets.forEach((geos, idx) => {
     if (!geos.length) return;
     const mat = new THREE.MeshStandardMaterial({ color: flagCols[idx]!, roughness: 0.65, side: THREE.DoubleSide });
-    group.add(new THREE.Mesh(mergeGeometries(geos), mat));
+    group.add(freezeStatic(new THREE.Mesh(mergeGeometries(geos), mat)));
     for (const g of geos) g.dispose();
   });
 
@@ -529,7 +532,7 @@ export function buildMonuments(): Monuments {
   });
   const wayMesh = new THREE.Mesh(mergeGeometries(wayStoneGeos), aqueductMat);
   wayMesh.castShadow = wayMesh.receiveShadow = true;
-  group.add(wayMesh);
+  group.add(freezeStatic(wayMesh));
   for (const g of wayStoneGeos) g.dispose();
 
   // =========================================================================
@@ -564,7 +567,14 @@ export function buildMonuments(): Monuments {
 
   // Deep swirling cosmic galaxy vortex disk inside the carved stone Stargate!
   const portalVortex = new THREE.Mesh(new THREE.CircleGeometry(2.95, 48), portalMat);
-  stargate.add(gateRing, goldTrimInner, goldTrimOuter, gatePlinth, chevronGroup, portalVortex);
+  stargate.add(
+    freezeStatic(gateRing),
+    freezeStatic(goldTrimInner),
+    freezeStatic(goldTrimOuter),
+    freezeStatic(gatePlinth),
+    chevronGroup,
+    freezeStatic(portalVortex),
+  );
   group.add(stargate);
 
   const citadelBeacon = mainIsland.getObjectByName('citadelBeacon') as THREE.Mesh | undefined;

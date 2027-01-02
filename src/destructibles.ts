@@ -92,8 +92,21 @@ export class Destructibles {
   /** Milliseconds of prop shattering done this frame. */
   private breakSpent = 0;
 
-  constructor(private kit: Kit, private physics: Physics, private fx: Effects, private sfx: Sfx, private chunks: Chunks) {
+  private kit: Kit;
+  private physics: Physics;
+  private fx: Effects;
+  private sfx: Sfx;
+  private chunks: Chunks;
+
+  constructor(kit: Kit, physics: Physics, fx: Effects, sfx: Sfx, chunks: Chunks) {
+    this.kit = kit;
+    this.physics = physics;
+    this.fx = fx;
+    this.sfx = sfx;
+    this.chunks = chunks;
     this.group.name = 'destructibles';
+    this.group.updateMatrix();
+    this.group.matrixAutoUpdate = false;
   }
 
   private template(name: string): Template {
@@ -180,6 +193,9 @@ export class Destructibles {
     p.body = this.physics.register({ body: rb, object: p.object, kind: 'prop', ref: p });
     p.object.position.copy(pos);
     p.object.quaternion.copy(rot);
+    p.object.matrixAutoUpdate = true;
+    p.object.matrixWorldAutoUpdate = true;
+    p.object.updateMatrix();
     p.object.userData['synced'] = resting;
   }
 
@@ -341,6 +357,8 @@ export class Destructibles {
     this.removeBody(p);
     this.unbatch(p);
     p.object.visible = false;
+    p.object.matrixAutoUpdate = false;
+    p.object.matrixWorldAutoUpdate = false;
   }
 
   /** (Re)build the instanced batches; runs whenever props were added. */
@@ -353,6 +371,8 @@ export class Destructibles {
       p.slot = list.length;
       p.batched = false;
       p.object.visible = p.alive;
+      p.object.matrixAutoUpdate = p.alive;
+      p.object.matrixWorldAutoUpdate = p.alive;
       list.push(p);
       byName.set(p.template.name, list);
     }
@@ -370,6 +390,10 @@ export class Destructibles {
         mesh.raycast = () => {};
         mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
         for (let i = 0; i < props.length; i++) mesh.setMatrixAt(i, HIDDEN);
+        mesh.updateMatrix();
+        mesh.updateMatrixWorld(true);
+        mesh.matrixAutoUpdate = false;
+        mesh.matrixWorldAutoUpdate = false;
         this.group.add(mesh);
         list.push({ mesh, local: o.matrixWorld.clone() });
       });
@@ -389,6 +413,8 @@ export class Destructibles {
     }
     p.batched = true;
     p.object.visible = false;
+    p.object.matrixAutoUpdate = false;
+    p.object.matrixWorldAutoUpdate = false;
   }
 
   private unbatch(p: Prop): void {
@@ -400,6 +426,8 @@ export class Destructibles {
     }
     p.batched = false;
     p.object.visible = p.alive;
+    p.object.matrixAutoUpdate = p.alive;
+    p.object.matrixWorldAutoUpdate = p.alive;
   }
 
   /** Move props in and out of the batches to match their physics state. */
@@ -443,7 +471,14 @@ export class Destructibles {
       if (p.alive && p.resting) continue;
       if (p.alive && p.body && p.body.body.isSleeping() && p.body.object.position.distanceToSquared(p.home) < 0.01) continue;
       p.respawnAt = this.time + Math.random() * 0.4;
-      if (p.alive) { this.removeBody(p); p.alive = false; this.unbatch(p); p.object.visible = false; }
+      if (p.alive) {
+        this.removeBody(p);
+        p.alive = false;
+        this.unbatch(p);
+        p.object.visible = false;
+        p.object.matrixAutoUpdate = false;
+        p.object.matrixWorldAutoUpdate = false;
+      }
     }
     for (const s of this.shards) s.dieAt = Math.min(s.dieAt, this.time + Math.random() * 0.3);
   }
@@ -479,6 +514,8 @@ export class Destructibles {
           }
           p.alive = true;
           p.object.visible = true;
+          p.object.matrixAutoUpdate = true;
+          p.object.matrixWorldAutoUpdate = true;
           p.pop.value = 0.01;
           p.pop.velocity = 0;
           p.pop.target = 1;

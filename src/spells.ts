@@ -302,7 +302,22 @@ export class Spells {
   private lastPreviewRadius = 2.6;
   private previewWasActive = false;
 
-  constructor(private scene: THREE.Scene, private physics: Physics, private props: Destructibles, private chunks: Chunks, private fx: Effects, private sfx: Sfx, kit: Kit, private playerCollider: () => RAPIER.Collider) {
+  private scene: THREE.Scene;
+  private physics: Physics;
+  private props: Destructibles;
+  private chunks: Chunks;
+  private fx: Effects;
+  private sfx: Sfx;
+  private playerCollider: () => RAPIER.Collider;
+
+  constructor(scene: THREE.Scene, physics: Physics, props: Destructibles, chunks: Chunks, fx: Effects, sfx: Sfx, kit: Kit, playerCollider: () => RAPIER.Collider) {
+    this.scene = scene;
+    this.physics = physics;
+    this.props = props;
+    this.chunks = chunks;
+    this.fx = fx;
+    this.sfx = sfx;
+    this.playerCollider = playerCollider;
     this.meteorRock = piece(kit, 'Rock_B');
     this.previewSunMat = createSolarMaterial(0.15, 0.95);
     this.previewSun = new THREE.Mesh(new THREE.SphereGeometry(1, 36, 24), this.previewSunMat);

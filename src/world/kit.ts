@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { patchValleyStandardMaterial } from '../render/valley-bounce.ts';
+import { canonicalizeMaterial, disposeReplacedMaterials } from '../render/material-dedup.ts';
+import { sharePicture } from '../downloads.ts';
 
 /**
  * Loads the Movement Lab prop kits (CC0, see assets/CREDITS.md) and draws their
@@ -74,6 +76,7 @@ export function applyTrim(material: THREE.MeshStandardMaterial): void {
 
 function prepareMaterial(m: THREE.Material, hasUv: boolean): void {
   if (!(m instanceof THREE.MeshStandardMaterial)) return;
+  if (m.map && m.map !== trimTexture) sharePicture(m.map);
   if (m.name === 'HS_painted' && hasUv) applyTrim(m);
   if (m.name.startsWith('HS_glow')) {
     m.emissive = new THREE.Color(m.name.endsWith('ffb35c') ? 0xffb35c : 0xffffff);
@@ -87,7 +90,12 @@ export type Kit = Map<string, THREE.Object3D>;
 
 const loader = new GLTFLoader();
 
-async function loadKit(url: string, trimReady: Promise<void>): Promise<Kit> {
+async function loadKit(
+  url: string,
+  trimReady: Promise<void>,
+  canonical: Map<string, THREE.Material>,
+  replaced: Set<THREE.Material>,
+): Promise<Kit> {
   // Download and parse in parallel, but do not prepare painted meshes until their shared atlas is ready.
   const [gltf] = await Promise.all([loader.loadAsync(url), trimReady]);
   const kit: Kit = new Map();
@@ -95,8 +103,18 @@ async function loadKit(url: string, trimReady: Promise<void>): Promise<Kit> {
   for (const child of [...gltf.scene.children]) {
     child.traverse((o) => {
       if (o instanceof THREE.Mesh) {
+        const hasUv = o.geometry.getAttribute('uv') !== undefined;
         const mats = Array.isArray(o.material) ? o.material : [o.material];
-        for (const m of mats) prepareMaterial(m, o.geometry.getAttribute('uv') !== undefined);
+        for (const m of mats) prepareMaterial(m, hasUv);
+      }
+    });
+    child.traverse((o) => {
+      if (o instanceof THREE.Mesh) {
+        if (Array.isArray(o.material)) {
+          o.material = o.material.map((m) => canonicalizeMaterial(canonical, m, replaced));
+        } else {
+          o.material = canonicalizeMaterial(canonical, o.material, replaced);
+        }
         o.castShadow = true;
         o.receiveShadow = true;
       }
@@ -111,13 +129,16 @@ async function loadKit(url: string, trimReady: Promise<void>): Promise<Kit> {
 
 export async function loadKits(urls: Record<string, string>, trimReady: Promise<void>, onProgress: (done: number, total: number) => void): Promise<Kit> {
   const all: Kit = new Map();
+  const canonical = new Map<string, THREE.Material>();
+  const replaced = new Set<THREE.Material>();
   const entries = Object.entries(urls);
   let done = 0;
   await Promise.all(entries.map(async ([, url]) => {
-    const kit = await loadKit(url, trimReady);
+    const kit = await loadKit(url, trimReady, canonical, replaced);
     for (const [k, v] of kit) all.set(k, v);
     onProgress(++done, entries.length);
   }));
+  disposeReplacedMaterials(replaced, canonical);
   return all;
 }
 
@@ -194,8 +215,13 @@ export class KitInstancer {
       im.castShadow = b.castShadow;
       im.receiveShadow = true;
       im.computeBoundingSphere();
+      im.updateMatrix();
+      im.matrixAutoUpdate = false;
       g.add(im);
     }
+    g.updateMatrixWorld(true);
+    g.matrixAutoUpdate = false;
+    g.matrixWorldAutoUpdate = false;
     return g;
   }
 }

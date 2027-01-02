@@ -138,5 +138,7 @@ export function createStream(sunDir: THREE.Vector3, sunColour: THREE.Color): Str
   const mesh = new THREE.Mesh(geo, material);
   mesh.name = 'stream';
   mesh.renderOrder = 2;
+  mesh.updateMatrix();
+  mesh.matrixAutoUpdate = false;
   return { mesh, material };
 }

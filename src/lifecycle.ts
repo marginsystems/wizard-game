@@ -13,6 +13,8 @@ export interface FrameLifecycleHooks {
   onFrame: (rawDtSec: number, nowMs: number) => void;
   /** Called whenever active ticking pauses (tab hidden, WebGL context lost, or BFCache pagehide). */
   onPause?: () => void;
+  /** Called when active ticking resumes after a pause (tab visible, context restored, or BFCache pageshow). */
+  onResume?: () => void;
   /** Called when WebGL context is restored, right before checking whether to resume the frame loop. */
   onContextRestored?: () => void;
   /** Called at most once on terminal teardown (non-persisted pagehide). */
@@ -42,6 +44,7 @@ export function createFrameLifecycle(hooks: FrameLifecycleHooks): FrameLifecycle
   let rafId: number | null = null;
   let rafToken = 0;
   let started = false;
+  let paused = false;
   let contextLost = false;
   let disposed = false;
   let lastFrameMs = hooks.now();
@@ -73,8 +76,18 @@ export function createFrameLifecycle(hooks: FrameLifecycleHooks): FrameLifecycle
 
   const resume = (): void => {
     if (!canRun() || rafId !== null) return;
+    if (paused) {
+      paused = false;
+      hooks.onResume?.();
+    }
     lastFrameMs = hooks.now();
     scheduleNext();
+  };
+
+  const pause = (): void => {
+    paused = true;
+    cancelPending();
+    hooks.onPause?.();
   };
 
   const dispose = (): void => {
@@ -103,8 +116,7 @@ export function createFrameLifecycle(hooks: FrameLifecycleHooks): FrameLifecycle
     handleVisibilityChange() {
       if (disposed) return;
       if (hooks.isHidden()) {
-        cancelPending();
-        hooks.onPause?.();
+        pause();
       } else {
         resume();
       }
@@ -114,8 +126,7 @@ export function createFrameLifecycle(hooks: FrameLifecycleHooks): FrameLifecycle
       if (disposed) return;
       event?.preventDefault?.();
       contextLost = true;
-      cancelPending();
-      hooks.onPause?.();
+      pause();
     },
 
     handleContextRestored() {
@@ -127,8 +138,7 @@ export function createFrameLifecycle(hooks: FrameLifecycleHooks): FrameLifecycle
 
     handlePageHide(persisted) {
       if (persisted) {
-        cancelPending();
-        hooks.onPause?.();
+        pause();
         return;
       }
       dispose();

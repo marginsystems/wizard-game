@@ -60,7 +60,11 @@ export class ChunkBatches {
   /** Instances showing a cut that is still cooling. */
   private glowing: Slot[] = [];
 
-  constructor(private readonly parent: THREE.Object3D) {}
+  private readonly parent: THREE.Object3D;
+
+  constructor(parent: THREE.Object3D) {
+    this.parent = parent;
+  }
 
   /** Put a chunk's parts into their batches; returns where each one went. */
   add(parts: Part[], castShadow: boolean): Slot[] {
@@ -153,6 +157,10 @@ export class ChunkBatches {
       // The batch's own bounds go stale as pieces move; each instance is culled on its own.
       mesh.frustumCulled = false;
       mesh.name = `chunks:${material.name || material.type}`;
+      mesh.updateMatrix();
+      mesh.updateMatrixWorld(true);
+      mesh.matrixAutoUpdate = false;
+      mesh.matrixWorldAutoUpdate = false;
       this.parent.add(mesh);
       b = { mesh, live: 0, capacity: MIN_VERTICES, quiet: 0 };
       this.batches.set(key, b);

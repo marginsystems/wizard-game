@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { SpellKind } from './hand/gestures.ts';
 import { clamp, damp, Spring } from './util.ts';
+import { cloneSharedTexture, sharedPicture } from './downloads.ts';
 
 const SPELL_GLOW: Record<SpellKind | 'idle', THREE.Color> = {
   idle: new THREE.Color(0.55, 0.88, 1.0),
@@ -14,12 +15,15 @@ const SPELL_GLOW: Record<SpellKind | 'idle', THREE.Color> = {
 };
 
 let sharedBarkTex: THREE.Texture | null = null;
+let sharedBarkSource: THREE.Texture['source'] | null = null;
 function getBarkTexture(): THREE.Texture {
-  if (!sharedBarkTex) {
-    sharedBarkTex = new THREE.TextureLoader().load('assets/nature/Bark_TwistedTree.webp');
-    sharedBarkTex.wrapS = sharedBarkTex.wrapT = THREE.RepeatWrapping;
-    sharedBarkTex.repeat.set(2, 6);
-    sharedBarkTex.colorSpace = THREE.SRGBColorSpace;
+  const base = sharedPicture('Bark_TwistedTree');
+  if (base && (!sharedBarkTex || sharedBarkSource !== base.source)) {
+    sharedBarkTex = cloneSharedTexture('Bark_TwistedTree', 'assets/nature/Bark_TwistedTree.webp', 2, 6);
+    sharedBarkSource = base.source;
+  } else if (!sharedBarkTex) {
+    sharedBarkTex = cloneSharedTexture('Bark_TwistedTree', 'assets/nature/Bark_TwistedTree.webp', 2, 6);
+    sharedBarkSource = null;
   }
   return sharedBarkTex;
 }

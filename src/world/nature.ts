@@ -3,6 +3,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { meshParts, type Part } from '../slice.ts';
 import { sharePicture } from '../downloads.ts';
 import { patchValleyLambertMaterial } from '../render/valley-bounce.ts';
+import { canonicalizeMaterial, disposeReplacedMaterials } from '../render/material-dedup.ts';
 
 /**
  * Trees, bushes, flowers and rocks from Quaternius' Stylized Nature MegaKit (CC0,
@@ -89,6 +90,8 @@ export interface NatureStyle {
 
 export async function loadNature(names: Record<string, NatureStyle>, onProgress: (done: number, total: number) => void): Promise<NatureKit> {
   const kit: NatureKit = new Map();
+  const canonical = new Map<string, THREE.Material>();
+  const replaced = new Set<THREE.Material>();
   const entries = Object.entries(names);
   let done = 0;
   await Promise.all(entries.map(async ([name, style]) => {
@@ -98,23 +101,27 @@ export async function loadNature(names: Record<string, NatureStyle>, onProgress:
     root.traverse((o) => {
       if (!(o instanceof THREE.Mesh)) return;
       const src = o.material as THREE.MeshStandardMaterial;
+      replaced.add(src);
       sharePicture(src.map);
+      let nextMat: THREE.MeshLambertMaterial;
       if (FOLIAGE.test(src.name)) {
         // Broaden the broadleaf crown around its trunk while retaining the original tree placements.
         if (src.name === 'Leaves_NormalTree') o.geometry.scale(1.18, 1, 1.18);
         if (style.round !== 0) roundNormals(o.geometry, style.round ?? 0.8);
-        o.material = foliageMaterial(src, style.tint ?? new THREE.Color(1, 1, 1), style.sway ?? 0.02, style.round !== 0);
+        nextMat = foliageMaterial(src, style.tint ?? new THREE.Color(1, 1, 1), style.sway ?? 0.02, style.round !== 0);
       } else {
         const m = new THREE.MeshLambertMaterial({ map: src.map, color: src.color, vertexColors: src.vertexColors });
         if (m.map) m.map.colorSpace = THREE.SRGBColorSpace;
-        o.material = patchValleyLambertMaterial(m);
+        nextMat = patchValleyLambertMaterial(m);
       }
+      o.material = canonicalizeMaterial(canonical, nextMat, replaced);
       o.castShadow = true;
       o.receiveShadow = true;
     });
     kit.set(name, root);
     onProgress(++done, entries.length);
   }));
+  disposeReplacedMaterials(replaced, canonical);
   return kit;
 }
 
@@ -167,12 +174,13 @@ export function natureParts(kit: NatureKit, name: string, x: number, y: number, 
 interface Batch { geometry: THREE.BufferGeometry; material: THREE.Material; matrices: THREE.Matrix4[]; colours: THREE.Color[]; shadow: boolean }
 
 export class NatureInstancer {
+  private kit: NatureKit;
   private batches = new Map<string, Batch>();
   private tmp = new THREE.Matrix4();
   private q = new THREE.Quaternion();
   private up = new THREE.Vector3(0, 1, 0);
 
-  constructor(private kit: NatureKit) {}
+  constructor(kit: NatureKit) { this.kit = kit; }
 
   place(name: string, x: number, y: number, z: number, ry: number, scale: number, colour?: THREE.Color, shadow = true): void {
     const root = new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), this.q.setFromAxisAngle(this.up, ry), new THREE.Vector3(scale, scale, scale));
@@ -202,8 +210,13 @@ export class NatureInstancer {
       im.castShadow = b.shadow;
       im.receiveShadow = true;
       im.computeBoundingSphere();
+      im.updateMatrix();
+      im.matrixAutoUpdate = false;
       g.add(im);
     }
+    g.updateMatrixWorld(true);
+    g.matrixAutoUpdate = false;
+    g.matrixWorldAutoUpdate = false;
     return g;
   }
 }
